@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>需求协调 · 安护排班</title>
+<link rel="stylesheet" href="/static/vendor/tabler.min.css"><link rel="stylesheet" href="/static/agent.css">
+<script src="/static/coordination.js" defer></script>
+</head>
+<body>
+<header class="agent-header"><a class="agent-brand" href="/workflow">安护排班</a>
+<nav aria-label="协调导航"><a id="coord-return" href="/workflow/elder/agent">返回需求助手</a></nav></header>
+<main>
+<div class="agent-intro"><h1 id="coord-title">需求协调</h1></div>
+<p id="coord-notice" role="status" aria-live="polite"></p>
+<section class="panel" aria-labelledby="coord-list-title">
+<div class="panel-heading"><h2 id="coord-list-title">协调个案</h2><button id="coord-refresh" type="button">刷新协调进度</button></div>
+<form id="coord-filters" hidden>
+<label>个案状态<select id="coord-filter-status" name="status"></select></label>
+<label>建案起始日期<input name="created_from" type="date"></label>
+<label>建案结束日期<input name="created_to" type="date"></label>
+<div class="actions"><button type="submit">筛选</button><button type="reset">清除筛选</button>
+<button id="coord-manual-queue" type="button">查看人工待办</button></div>
+</form>
+<p id="coord-budget" role="status" hidden></p><div id="coord-list" class="session-list"></div>
+<details id="coord-usage" hidden><summary>今日最近调用</summary><p id="coord-model-change"></p><ul id="coord-calls"></ul></details>
+<nav id="coord-pagination" class="actions" aria-label="个案分页" hidden>
+<button id="coord-previous" type="button">上一页</button><span id="coord-page-number" aria-live="polite"></span><button id="coord-next" type="button">下一页</button>
+</nav>
+</section>
+<section id="coord-detail" class="panel" hidden aria-labelledby="coord-detail-title">
+<h2 id="coord-detail-title" tabindex="-1">协调进度</h2>
+<p id="coord-case-notice" role="status" aria-live="polite"></p><div id="coord-content"></div>
+</section>
+<section id="coord-change-review-queue" class="panel" hidden aria-labelledby="coord-change-review-title">
+<h2 id="coord-change-review-title" tabindex="-1">待重审的需求变更</h2>
+<p id="coord-change-review-count" role="status" aria-live="polite"></p>
+<ul id="coord-change-review-list"></ul>
+</section>
+<section id="coord-admin" class="panel" hidden>
+<h2>发起协调</h2>
+<p class="helper-text">登记需要协调的事项。保存后会打开该个案，显示后续处理步骤。</p>
+<form id="coord-create">
+<label>已审核需求<select id="coord-target" required></select></label>
+<label>发起原因<select id="coord-trigger"><option value="CONSTRAINT_CONFLICT">服务条件冲突</option><option value="PREFERRED_WORKER_UNAVAILABLE">指定护工不可用</option><option value="CONDITIONAL_ACCEPTANCE">当事人附条件接受</option></select></label>
+<label>协调目标<input id="coord-goal" maxlength="500" required></label>
+<div class="actions"><button type="submit" class="primary">保存并开始协调</button>
+<button id="coord-open-change" type="button">办理需求变更</button>
+<button id="coord-global" type="button">暂停自动协调</button></div>
+</form></section>
+<section id="coord-changes" class="panel" hidden aria-labelledby="coord-changes-title">
+<h2 id="coord-changes-title" tabindex="-1">需求变更</h2><div id="coord-change-content"></div>
+</section>
+<section id="coord-policy" class="panel" hidden aria-labelledby="coord-policy-title">
+<h2 id="coord-policy-title">协调策略</h2>
+<p id="coord-policy-active"></p>
+<form id="coord-policy-release">
+<label>发布或回退至<select id="coord-policy-version" required></select></label>
+<label>评估证据编号<input id="coord-policy-evidence" maxlength="500" required></label>
+<label>操作原因<input id="coord-policy-reason" maxlength="500" required></label>
+<label><input type="checkbox" id="coord-policy-reviewed" required>我已核对评估证据</label>
+<button type="submit">保存策略切换</button>
+</form>
+<ul id="coord-policy-history"></ul>
+</section>
+</main></body></html>

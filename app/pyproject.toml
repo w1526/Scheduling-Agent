@@ -1,0 +1,13 @@
+[project]
+name = "care-fit-evidence"
+version = "0.3.0"
+description = "Single-site care workflow prototype spanning admission, fit, scheduling, consent and service evidence (01-06)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+cpsat = ["ortools==9.14.6206"]
+test = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

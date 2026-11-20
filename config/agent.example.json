@@ -1,0 +1,8 @@
+{
+  "provider": "deepseek",
+  "api_url": "https://api.deepseek.com/chat/completions",
+  "model": "deepseek-flash",
+  "api_key": "",
+  "timeout_seconds": 20,
+  "max_tokens": 4096
+}

@@ -1,0 +1,12 @@
+/config/agent.local.json
+/.env
+/.env.*
+/.venv*/
+/.pytest_cache/
+/app/data/
+/app/artifacts/
+/audit/
+/trash/
+/文档/
+/文档导航.html
+/查看测试结果.html

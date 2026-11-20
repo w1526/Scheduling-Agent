@@ -1,0 +1,90 @@
+.map-lookup { border:1px solid #dee7f0; border-radius:10px; padding:23px; background:#fafcff; margin:24px 0; }
+.map-section-heading { margin:22px 0 16px; }
+.map-section-heading:first-child { margin-top:0; }
+.map-section-heading h3 { color:#415b7f; font-size:14px; }
+.map-section-heading p { font-size:12px; color:#7b8b94; margin-top:6px; line-height:1.7; }
+.map-place-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; margin-bottom:18px; }
+.map-place { background:#fff; border:1px solid #e2e9f0; border-radius:9px; padding:18px; min-width:0; }
+.map-place h4 { font-size:13px; font-weight:600; color:#435c74; display:flex; gap:9px; align-items:center; margin:0 0 15px; }
+.map-point-tag { display:grid; place-items:center; width:25px; height:25px; border-radius:7px; background:#edf3fc; color:#486a9b; font-size:11px; }
+.map-point-tag.destination { background:#fcf1e5; color:#b67735; }
+.map-search-line { display:flex; gap:8px; align-items:center; }
+.map-search-line .field { flex:1; min-width:0; }
+.map-search-line input { width:100%; }
+.map-search-line .btn { flex-shrink:0; }
+.map-search-results { display:flex; flex-direction:column; gap:7px; margin-top:12px; }
+.map-search-results:empty { display:none; }
+.map-search-results>button { border:1px solid #e2e9ee; border-radius:6px; padding:11px; font-size:12px; background:#f8fafc; color:#506b87; text-align:left; overflow-wrap:anywhere; line-height:1.7; }
+.map-search-results>button:hover { background:#edf3fc; border-color:#b9cbe0; }
+.map-search-results>p { color:#8a7759; font-size:12px; line-height:1.8; }
+.map-selected { font-size:12px; color:#7d8d93; margin-top:13px; overflow-wrap:anywhere; }
+.map-selected.has-point { color:#417a67; }
+.map-coordinates { margin-top:12px; }
+.map-coordinates summary { font-size:11px; color:#8b9a9f; }
+.map-coordinates .form-grid { margin:12px 0 0; gap:10px; }
+.map-coordinates input { width:100%; }
+#map-canvas-panel { margin:17px 0 22px; }
+.map-pick-controls { display:flex; align-items:center; flex-wrap:wrap; gap:17px; margin:15px 0; color:#6f8289; font-size:12px; }
+.map-pick-controls label { display:flex; gap:7px; align-items:center; }
+.map-pick-controls input { min-height:auto; }
+#travel-map { height:360px; border:1px solid #d9e4e9; border-radius:8px; z-index:0; background:#eef3f0; }
+#travel-map .leaflet-control-attribution { font-size:10px; }
+.map-route-controls { display:flex; align-items:flex-end; flex-wrap:wrap; gap:18px; }
+.map-route-controls>.field { min-width:115px; }
+.map-route-controls .check-field { margin:0 0 9px; }
+#map-estimate { margin-top:22px; padding:20px; border:1px solid #d7e6dd; background:#f4faf5; border-radius:8px; }
+.map-route-result { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:15px; padding:15px 0; border-bottom:1px solid #dfe9df; }
+.map-route-result:first-child { padding-top:0; }
+.map-route-result:last-child { border-bottom:0; }
+.map-route-result strong { display:block; font-size:13px; color:#4b6859; font-weight:550; overflow-wrap:anywhere; }
+.map-route-result small { display:block; font-size:11px; color:#8a9a8d; margin-top:6px; }
+.map-route-result b { font-size:23px; font-weight:550; color:#3d7459; white-space:nowrap; }
+.map-route-result b>span { font-size:12px; margin-left:5px; }
+.map-service-note { color:#8a9698; font-size:11px; line-height:1.8; margin-top:22px; }
+.map-attribution { font-size:10px; color:#93a0a2; margin-top:9px; }
+.map-attribution a { color:#7a8f9e; text-decoration:underline; text-underline-offset:2px; }
+.manual-travel { border:1px solid var(--line); background:#fff; border-radius:8px; padding:18px; margin:22px 0; }
+.manual-travel>summary { font-size:13px; color:#6b7d83; }
+.manual-travel[open]>summary { margin-bottom:20px; }
+.automatic-travel-notice { display:flex; gap:15px; padding:21px; background:#eef6f1; border:1px solid #dbe9df; border-radius:9px; color:#527760; margin-bottom:20px; }
+.automatic-travel-notice>.icon { flex-shrink:0; margin-top:3px; }
+.automatic-travel-notice strong { font-size:15px; font-weight:600; }
+.automatic-travel-notice p { font-size:12px; line-height:1.9; margin:8px 0 12px; }
+.map-correction-tools { border:1px solid var(--line); border-radius:8px; padding:18px; margin:24px 0; }
+.map-correction-tools>summary { font-size:13px; color:#748589; }
+.map-correction-tools[open]>summary { margin-bottom:20px; }
+.map-save-point { font-size:11px; margin-top:10px; padding:6px 10px; min-height:32px; }
+.auto-travel-progress { display:flex; align-items:center; gap:12px; padding:15px 20px; margin:18px 22px; border-radius:8px; background:#edf3fb; color:#506e9b; font-size:12px; }
+.auto-travel-progress>.icon { animation:travel-spin 2s linear infinite; }
+@keyframes travel-spin { to { transform:rotate(360deg); } }
+.schedule-travel-summary { margin:0 22px 20px; }
+.auto-travel-result-summary { border:1px solid #e1e9e2; border-radius:7px; padding:15px 17px; background:#f7faf7; margin-bottom:13px; }
+.auto-travel-result-summary strong { display:block; font-size:13px; color:#57745f; font-weight:550; }
+.auto-travel-result-summary small { display:block; margin-top:6px; font-size:11px; color:#8b9b8e; }
+.auto-travel-issue { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; border-bottom:1px solid var(--line); padding:12px 0; font-size:12px; color:#9a7954; overflow-wrap:anywhere; }
+.auto-travel-issue .text-link { flex-shrink:0; }
+@media(max-width:900px) { .map-place-grid { grid-template-columns:1fr; } }
+@media(max-width:760px) {
+  .map-lookup { padding:16px; }
+  .map-place { padding:15px; }
+  .map-route-controls { flex-direction:column; align-items:stretch; gap:13px; }
+  .map-route-controls .check-field { margin:0; }
+  #map-estimate { padding:16px; }
+  #map-save { width:100%; }
+  #travel-map { height:310px; }
+  .map-pick-controls { gap:11px; }
+  .map-route-result { grid-template-columns:1fr; gap:8px; }
+  .map-coordinates .form-grid { grid-template-columns:1fr 1fr; }
+  .automatic-travel-notice { padding:17px; }
+  .automatic-travel-notice strong { font-size:14px; }
+  .auto-travel-issue { flex-direction:column; gap:8px; }
+  #intake-travel-table table,#intake-travel-table tbody { display:block; width:100%; }
+  #intake-travel-table thead { display:none; }
+  #intake-travel-table tr { display:block; padding:13px 0; border-bottom:1px solid var(--line); }
+  #intake-travel-table td { display:block; border:0; padding:6px 0; overflow-wrap:anywhere; font-size:12px; }
+  #intake-travel-table td::before { color:#87988c; margin-right:5px; }
+  #intake-travel-table td:nth-child(1)::before { content:'出发：'; }
+  #intake-travel-table td:nth-child(2)::before { content:'到达：'; }
+  #intake-travel-table td:nth-child(3)::before { content:'通勤：'; }
+  #intake-travel-table td:nth-child(4)::before { content:'来源：'; }
+}
