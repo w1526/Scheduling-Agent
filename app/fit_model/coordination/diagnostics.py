@@ -1,6 +1,7 @@
 """Classify bounded scheduling outcomes from facts and solver evidence."""
 
 
+# 根据试算结果、适配情况与缺失数据判断未排上的原因。供 _formal_diagnosis、_run_simulation 调用。
 def diagnose(target_id, result, *, target_fit, missing_routes, global_result=None):
     if missing_routes:
         return 'DATA_REQUIRED'

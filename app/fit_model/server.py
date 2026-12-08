@@ -11,20 +11,23 @@ from pathlib import Path
 from http.cookies import SimpleCookie
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
-from .engine import InputError
-from .questions import select_questions, record_answer
-from .storage import RunStore
+from .matching.engine import InputError
+from .matching.questions import select_questions, record_answer
+from .matching.storage import RunStore
 from .workflow import Workflow
-from .workflow_base import sqlite_busy
-from .workflow_contracts import WorkflowError
-from .travel_jobs import TravelJobs
-from .http_routes import STATIC_FILES, WORKFLOW_ROUTES, workflow_routes
-from .maps import MapError
-from .public_errors import public_error_message
-from .agent_http import agent_get, agent_post
-from .care_skills import INDIVIDUAL_SKILLS, SKILL_GROUPS
+from .core.workflow_base import sqlite_busy
+from .core.workflow_contracts import WorkflowError
+from .travel.travel_jobs import TravelJobs
+from .web.http_routes import STATIC_FILES, WORKFLOW_ROUTES, workflow_routes
+from .travel.maps import MapError
+from .web.public_errors import public_error_message
+from .web.agent_http import agent_get, agent_post
+from .matching.care_skills import INDIVIDUAL_SKILLS, SKILL_GROUPS
+from .matching.languages import ALIASES
 
-ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_ROOT = Path(__file__).resolve().parent
+ROOT = PACKAGE_ROOT.parent
+FRONTEND = PACKAGE_ROOT / 'frontend'
 CHANGE_PATH = re.compile(r'/request-changes/(change-[0-9a-f]{32})(?:/(submit|review|withdraw))?')
 CASE_PATH = re.compile(r'/coordination/cases/(coord-[0-9a-f]{32})(?:/(answers|verified-answer|read|pause|handoff|resume|close))?')
 COORDINATION_WORKBENCH_OPERATIONS = {'/coordination/cases':'create','/coordination/settings':'settings',
@@ -34,9 +37,10 @@ EVIDENCE_RECEIPT_OPERATIONS = {'/service-feedback/submissions':'submit','/servic
                                '/evidence/publish':'publish','/evidence/revoke':'revoke'}
 
 
+# 循环处理自动排班恢复、确认提交等后台作业。在 serve_site 中作为回调使用。
 def run_business_jobs(workflow, stop):
     while not stop.is_set():
-        processes = (workflow._process_confirmation_jobs, workflow._recover_task_automation, workflow._process_personnel_jobs)
+        processes = (workflow._process_confirmation_jobs, workflow._recover_task_automation, workflow._process_personnel_jobs, workflow._process_conflict_review)
         for process in processes:
             try:
                 process()
@@ -45,6 +49,7 @@ def run_business_jobs(workflow, stop):
         stop.wait(2)
 
 
+# 循环驱动协调执行器处理案件。在 serve_site 中作为回调使用。
 def run_coordination_jobs(runner, stop):
     while not stop.is_set():
         try:
@@ -59,12 +64,14 @@ class CareHTTPServer(ThreadingHTTPServer):
     # requests to reach stale code. Reserve the listener exclusively instead.
     allow_reuse_address = not hasattr(socket, 'SO_EXCLUSIVEADDRUSE')
 
+    # 配置并绑定站点监听地址。由 HTTP 服务器初始化流程调用。
     def server_bind(self):
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
 
+# 注册业务路由并构造站点 HTTP 请求处理类。供 serve_site 调用。
 def handler(store, workflow=None, coordination_runner=None):
     from .coordination.policy import POLICIES
 
@@ -72,11 +79,13 @@ def handler(store, workflow=None, coordination_runner=None):
     routes = workflow_routes(workflow, travel_jobs) if workflow else {}
     policy_versions = getattr(getattr(coordination_runner,'model',None),'available_policy_versions',POLICIES)
 
+    # 判断当前案件能否使用相应协调策略。供 get_page、do_POST 调用。
     def policy_available(case):
         policy = POLICIES.get(case.get('policy_version'))
         return bool(policy and policy.version in policy_versions and case.get('prompt_version')==policy.prompt_version)
 
     class Handler(BaseHTTPRequestHandler):
+        # 校验请求的主机信息。供 get_page、do_POST 调用。
         def valid_host(self):
             host=self.headers.get('Host','').split(':')[0]
             if workflow and host not in ('127.0.0.1','localhost'):
@@ -84,6 +93,7 @@ def handler(store, workflow=None, coordination_runner=None):
             if workflow and self.client_address[0] not in ('127.0.0.1', '::1'):
                 self.respond(403,{'error':'LOCAL_ACCESS_ONLY'});return False
             return True
+        # 确定本次请求使用的操作者身份。供 require_account、get_page 调用。
         def operator(self):
             # Management is a shared local workspace. Only personal/shared
             # intake routes use the caregiver session to identify their owner.
@@ -95,25 +105,30 @@ def handler(store, workflow=None, coordination_runner=None):
                 return 'local-admin'
             account=self.current_account()
             return account['id'] if account else 'local-admin'
+        # 从请求 Cookie 中读取会话令牌。供 current_account、do_POST 调用。
         def session_token(self):
             cookie=SimpleCookie()
             try:cookie.load(self.headers.get('Cookie',''))
             except Exception:return ''
             return cookie['care_session'].value if 'care_session' in cookie else ''
+        # 按令牌查找当前登录账号。供 operator、require_account 调用。
         def current_account(self):
             return workflow.session_account(self.session_token()) if workflow else None
+        # 核验登录状态以及入口所需角色。供 get_page、do_POST 调用。
         def require_account(self, role=None):
             if role=='ADMIN' or (role is None and self.operator()=='local-admin' and self.headers.get('X-Workbench-Portal')!='caregiver'):
                 return dict(id='local-admin',role='ADMIN')
             account=self.current_account()
             if not account:raise WorkflowError('LOGIN_REQUIRED','请先登录',401)
-            if role and account['role']!=role:raise WorkflowError('FORBIDDEN','此操作需要管理员账号',403)
+            if role and account['role']!=role:raise WorkflowError('FORBIDDEN','请用对应的个人账号登录后操作',403)
             return account
+        # 核对写请求的来源。供 get_page、do_POST 调用。
         def valid_origin(self):
             origin = self.headers.get('Origin')
             if (origin and origin != f"http://{self.headers.get('Host')}") or self.headers.get('Sec-Fetch-Site') == 'cross-site':
                 self.respond(403, {'error': 'CROSS_ORIGIN_DENIED'});return False
             return True
+        # 设置响应头并发送页面、数据或文件。供 valid_host、valid_origin 调用。
         def respond(self, status, value, content_type="application/json; charset=utf-8"):
             body = value if isinstance(value, bytes) else value.encode() if isinstance(value, str) else json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(status)
@@ -125,21 +140,27 @@ def handler(store, workflow=None, coordination_runner=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def respond_error(self, status, code, detail=None, user_message=None, *, retryable=None, current_version=None):
+        # 将错误整理为界面可读的响应。供 respond_workflow_error、do_GET 调用。
+        def respond_error(self, status, code, detail=None, user_message=None, *, retryable=None, current_version=None, field=None):
             message=public_error_message(code,detail,user_message)
             personal=self.path.startswith(('/caregiver/','/agent/')) or self.headers.get('X-Workbench-Portal')=='caregiver'
             if personal:
                 logger=logging.getLogger(__name__)
                 log=logger.warning if user_message else logger.info
                 log('Caregiver request failed: path=%s code=%s detail=%s',self.path,code,detail)
-            self.respond(status,dict(error=code,code=code,detail=message if personal else detail,user_message=message,
-                                     retryable=status in (429,503) if retryable is None else retryable,
-                                     current_version=current_version))
+            result = dict(error=code,code=code,detail=message if personal else detail,user_message=message,
+                          retryable=status in (429,503) if retryable is None else retryable,
+                          current_version=current_version)
+            if field is not None:
+                result['field'] = field
+            self.respond(status, result)
 
+        # 把业务异常转换成对应状态码的错误响应。供 do_GET、do_POST 调用。
         def respond_workflow_error(self, error):
             self.respond_error(error.status,error.code,error.detail,retryable=error.retryable,
                                current_version=error.current_version)
 
+        # 接收读取请求并统一处理异常。由 HTTP 服务器在收到 GET 请求时调用，交给 get_page 分发。
         def do_GET(self):
             try:self.get_page()
             except WorkflowError as exc:self.respond_workflow_error(exc)
@@ -147,19 +168,26 @@ def handler(store, workflow=None, coordination_runner=None):
                 if not sqlite_busy(exc):raise
                 self.respond_error(503,'SQLITE_BUSY',user_message='站点数据暂时繁忙，请稍后刷新。')
 
+        # 按请求路径返回页面、静态资源或业务查询结果。供 do_GET 调用。
         def get_page(self):
             if not self.valid_host():return
             page_path = self.path.split('?', 1)[0].rstrip('/') or '/'
             if workflow and page_path.startswith(('/auth/','/agent/','/family/','/caregiver/','/public/','/system/','/intake/','/maps/')):
                 if not self.valid_origin():return
             if workflow and page_path in ('/workflow/elder/agent','/workflow/admin/agent'):
-                self.respond(200,(ROOT/'fit_model'/'agent.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
+                self.respond(200,(FRONTEND / 'agent' / 'agent.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
+            if workflow and page_path=='/workflow/elder/reschedule':
+                if (self.current_account() or {}).get('role')!='FAMILY':
+                    self.send_response(302);self.send_header('Location','/workflow/elder/login');self.end_headers();return
+                self.respond(200,(FRONTEND/'agent'/'reschedule.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
             if workflow and page_path in ('/workflow/elder/coordination','/workflow/admin/coordination','/workflow/caregiver/coordination'):
                 if page_path.startswith('/workflow/elder') and (self.current_account() or {}).get('role')!='FAMILY':
                     self.send_response(302);self.send_header('Location','/workflow/elder/login');self.end_headers();return
                 if page_path.startswith('/workflow/caregiver') and (self.current_account() or {}).get('role')!='CAREGIVER':
                     self.send_response(302);self.send_header('Location','/workflow/login');self.end_headers();return
-                self.respond(200,(ROOT/'fit_model'/'coordination.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
+                if page_path=='/workflow/admin/coordination' and '?' not in self.path:
+                    self.respond(200,(FRONTEND/'coordination'/'conflicts.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
+                self.respond(200,(FRONTEND / 'coordination' / 'coordination.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
             if workflow and page_path.startswith('/agent/'):
                 agent_get(self,workflow,page_path);return
             if workflow and page_path=='/auth/session':
@@ -168,7 +196,7 @@ def handler(store, workflow=None, coordination_runner=None):
             if workflow and page_path=='/workflow/admin/login':
                 self.send_response(302);self.send_header('Location','/workflow/admin');self.end_headers();return
             if workflow and page_path in ('/workflow/login','/workflow/elder/login'):
-                self.respond(200,(ROOT/'fit_model'/'auth.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
+                self.respond(200,(FRONTEND / 'auth' / 'auth.html').read_text(encoding='utf-8'),'text/html; charset=utf-8');return
             if workflow and page_path=='/caregiver/state':
                 account=self.require_account('CAREGIVER')
                 self.respond(200,workflow.caregiver_state(account['id']));return
@@ -196,6 +224,10 @@ def handler(store, workflow=None, coordination_runner=None):
                     object_key, object_id = 'change_id',change_route[1]
                 self.respond(200,workflow.coordination_operation_recorded(
                     action,object_key,object_id,request_id,actor));return
+            if workflow and page_path=='/coordination/conflicts':
+                if not self.valid_origin():return
+                actor=(self.current_account() or self.require_account('ADMIN'))['id']
+                self.respond(200,workflow.conflict_list(actor));return
             if workflow and page_path=='/coordination/budget':
                 if not self.valid_origin():return
                 actor = (self.current_account() or self.require_account('ADMIN'))['id']
@@ -289,7 +321,7 @@ def handler(store, workflow=None, coordination_runner=None):
                 return
             if page_path in STATIC_FILES:
                 filename, content_type = STATIC_FILES[page_path]
-                self.respond(200, (ROOT/'fit_model'/'static'/filename).read_text(encoding='utf-8'), content_type)
+                self.respond(200, (PACKAGE_ROOT / filename).read_text(encoding='utf-8'), content_type)
                 return
             if workflow and page_path in WORKFLOW_ROUTES:
                 if page_path.startswith('/workflow/elder') or page_path in ('/workflow/requests','/workflow/request-records'):
@@ -301,9 +333,13 @@ def handler(store, workflow=None, coordination_runner=None):
                     account=self.current_account()
                     if not account or account['role']!='CAREGIVER':
                         self.send_response(302);self.send_header('Location','/workflow/login');self.end_headers();return
-                page = (ROOT/'fit_model'/'workflow.html').read_text(encoding='utf-8')
+                page = (FRONTEND / 'workbench' / 'workflow.html').read_text(encoding='utf-8')
                 catalog = json.dumps(dict(groups=SKILL_GROUPS, individual=INDIVIDUAL_SKILLS)).replace('<', '\\u003c')
-                self.respond(200,page.replace('{"groups":{},"individual":[]}', catalog, 1),'text/html; charset=utf-8')
+                languages = json.dumps(ALIASES).replace('<', '\\u003c')
+                page = page.replace('{"groups":{},"individual":[]}', catalog, 1)
+                page = page.replace('id="language-catalog" type="application/json">{}',
+                                    'id="language-catalog" type="application/json">'+languages, 1)
+                self.respond(200,page,'text/html; charset=utf-8')
                 return
             if workflow and self.path == '/system/example':
                 from examples.workflow_example import live_example
@@ -314,11 +350,12 @@ def handler(store, workflow=None, coordination_runner=None):
                 except WorkflowError as exc:self.respond(exc.status,dict(error=exc.code,detail=exc.detail))
                 return
             if self.path == "/":
-                self.respond(200, (ROOT / "fit_model" / "index.html").read_text(encoding="utf-8"), "text/html; charset=utf-8")
+                self.respond(200, (FRONTEND / 'matching_demo' / 'index.html').read_text(encoding="utf-8"), "text/html; charset=utf-8")
             elif self.path == "/health": self.respond(200, {"status": "ok", "scope": "01-06" if workflow else "01-03", "mode": "local-prototype"})
             elif self.path == "/example": self.respond(200, json.loads((ROOT / "examples" / "t1.json").read_text(encoding="utf-8")))
             else: self.respond(404, {"error": "NOT_FOUND"})
 
+        # 校验写请求并按路径交给相应业务函数。由 HTTP 服务器在收到 POST 请求时调用，再按路径分发业务操作。
         def do_POST(self):
             if not self.valid_host():return
             if not self.valid_origin():return
@@ -330,17 +367,24 @@ def handler(store, workflow=None, coordination_runner=None):
                 if not 0 < length <= 2_000_000:
                     self.respond(413, {"error": "INVALID_BODY_SIZE"})
                     return
+                # 供 json.loads 拒绝写请求中的非标准数值常量。
                 payload = json.loads(self.rfile.read(length), parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v)))
                 if not isinstance(payload,dict):
                     raise InputError('请求内容须为对象')
                 if workflow and self.path.startswith('/agent/'):
                     agent_post(self,workflow,payload);return
+                if workflow and self.path=='/coordination/conflicts/review':
+                    actor=(self.current_account() or self.require_account('ADMIN'))['id']
+                    self.respond(200,workflow.review_conflict(payload,actor));return
                 if workflow and self.path=='/family/profile':
                     account=self.require_account('FAMILY')
                     self.respond(200,workflow.save_family_profile(payload,account['id']));return
                 if workflow and self.path=='/family/tasks':
                     account=self.require_account('FAMILY')
                     self.respond(200,workflow.submit_intake(payload,account['id'],'TASK'));return
+                if workflow and self.path=='/family/service-location':
+                    account=self.require_account('FAMILY')
+                    self.respond(200,workflow.service_location_options(payload,account['id']));return
                 if workflow and self.path=='/family/tasks/delete':
                     account=self.require_account('FAMILY')
                     self.respond(200,workflow.delete_returned_task(payload,account['id']));return
@@ -390,6 +434,9 @@ def handler(store, workflow=None, coordination_runner=None):
                 if workflow and self.path=='/service-feedback/submissions':
                     actor = (self.current_account() or self.require_account('ADMIN'))['id']
                     self.respond(200, workflow.submit_service_feedback(payload, actor));return
+                if workflow and self.path=='/family/confirm':
+                    account=self.require_account('FAMILY')
+                    self.respond(200,routes[self.path](payload,account['id']));return
                 if workflow and self.path.startswith('/service-feedback/') and self.path.endswith('/review'):
                     if (self.current_account() or {}).get('role') in ('FAMILY', 'CAREGIVER'):
                         raise WorkflowError('FORBIDDEN','只有授权工作人员可以核查反馈',403)
@@ -418,8 +465,6 @@ def handler(store, workflow=None, coordination_runner=None):
                 if workflow:
                     if (self.current_account() or {}).get('role')=='FAMILY':
                         raise WorkflowError('AGENT_FORBIDDEN','请通过需求助手提交自己的申请。',403)
-                    if self.path=='/schedule/confirm' and payload.get('kind')=='WORKER':
-                        raise WorkflowError('FORBIDDEN','请由护工本人登录护工端确认安排',403)
                     if self.path=='/intake/tasks':
                         if self.current_account():self.require_account('ADMIN')
                     elif self.path in ('/caregiver/confirm','/caregiver/services/events'):self.require_account('CAREGIVER')
@@ -444,7 +489,8 @@ def handler(store, workflow=None, coordination_runner=None):
             except KeyError as exc:
                 self.respond_error(422,'MISSING_OR_UNKNOWN_KEY',str(exc))
             except (InputError, ValueError, TypeError, AttributeError) as exc:
-                self.respond_error(422,'INVALID_INPUT',str(exc),getattr(exc,'user_message',None))
+                self.respond_error(422,'INVALID_INPUT',str(exc),getattr(exc,'user_message',None),
+                                   field=getattr(exc,'field',None))
             except sqlite3.OperationalError as exc:
                 if sqlite_busy(exc):
                     self.respond_error(503,'SQLITE_BUSY',user_message='站点数据暂时繁忙，请稍后按原操作重试。')
@@ -455,11 +501,13 @@ def handler(store, workflow=None, coordination_runner=None):
                 logging.getLogger(__name__).exception('Request processing failed: path=%s',self.path)
                 self.respond_error(500,'COMPUTATION_OR_STORAGE_ERROR')
 
+        # 覆盖 HTTP 请求日志回调。由 HTTP 请求处理器的日志机制调用。
         def log_message(self, *args):
             pass
     return Handler
 
 
+# 解析站点启动参数并校验服务配置。由本模块的命令行入口调用。
 def main():
     from .coordination.policy import POLICIES
 
@@ -499,6 +547,7 @@ def main():
         serve_site(server, args, parser)
 
 
+# 初始化站点、后台作业及 HTTP 服务。供 server.main 调用。
 def serve_site(server, args, parser):
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     workflow=None if args.fit_only else Workflow(args.db)

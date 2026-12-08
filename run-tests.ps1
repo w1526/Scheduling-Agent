@@ -3,6 +3,10 @@ $ErrorActionPreference = 'Stop'
 # A failed test must still reach the report generator under PowerShell 7.
 $PSNativeCommandUseErrorActionPreference = $false
 $ProjectPath = Join-Path $PSScriptRoot 'app'
+$TestsPath = Join-Path $ProjectPath 'tests'
+if (-not (Test-Path -LiteralPath $TestsPath -PathType Container)) {
+    throw '测试源码已归档。请将 trash/20261124-test-source/app/tests 整目录移回 app/tests 后复测。'
+}
 $PythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $Candidates = @(
     (Join-Path $PSScriptRoot '.venv-coordination\Scripts\python.exe')

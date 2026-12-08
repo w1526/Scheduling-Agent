@@ -3,6 +3,7 @@
 VERSION = 'p2-coordination-simulation-1'
 
 
+# 创建协调试算回执表及输入索引。供 WorkflowBase.__init__ 调用。
 def migrate(db, applied_at):
     db.execute('BEGIN IMMEDIATE')
     if db.execute('SELECT 1 FROM schema_migrations WHERE version=?', (VERSION,)).fetchone():

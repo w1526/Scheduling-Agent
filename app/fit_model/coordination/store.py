@@ -4,10 +4,10 @@ from datetime import date, timedelta
 import json
 from uuid import uuid4
 
-from ..engine import canonical, timestamp
-from ..intake import text
-from ..scheduling import require
-from ..workflow_contracts import COORDINATOR, WorkflowError
+from ..matching.engine import canonical, timestamp
+from ..admission.intake import text
+from ..planner.scheduling import require
+from ..core.workflow_contracts import COORDINATOR, WorkflowError
 from .conversation import reply_deadline
 from .policy import POLICIES, STABLE, resolve_policy
 
@@ -19,11 +19,13 @@ LEASE_SECONDS = 90
 
 
 class CoordinationStoreMixin:
+    # 读取当前启用的协调策略。供 coordination_policy_releases、serve_site 调用。
     @staticmethod
     def _active_coordination_policy(db):
         row = db.execute("SELECT version FROM policy_releases WHERE status='ACTIVE'").fetchone()
         return row['version'] if row else STABLE
 
+    # 列出协调策略发布记录。供 get_page 调用。
     def coordination_policy_releases(self, actor, *, available_versions=POLICIES):
         self.allow(actor,'coordination_manage')
         with self.connect() as db:
@@ -35,7 +37,9 @@ class CoordinationStoreMixin:
                         available_versions=[version for version in POLICIES if version in available_versions] if synthetic else [],
                         history=[dict(json.loads(row['body']),id=row['id'],status=row['status']) for row in rows])
 
+    # 校验并发布协调策略版本。供 do_POST 调用。
     def release_coordination_policy(self, payload, actor, *, available_versions=POLICIES):
+        # 在数据库事务内校验并发布协调策略版本。供 release_coordination_policy 在写事务中执行。
         def operation(db):
             require(self.state(db)[1]['rules'].get('synthetic_demo') is True,
                     '策略发布仅可在隔离合成站点操作')
@@ -60,6 +64,7 @@ class CoordinationStoreMixin:
             return result
         return self.mutate('coordination_manage',payload,actor,operation)
 
+    # 查询协调操作是否已有持久化记录。供 get_page 调用。
     def coordination_operation_recorded(self, action, object_key, object_id, request_id, actor):
         self.allow(actor,action)
         if not 0<len(request_id)<=160:
@@ -70,6 +75,7 @@ class CoordinationStoreMixin:
             body = json.loads(row['body']) if row else {}
             return dict(recorded=body.get('actor')==actor and body['payload'].get(object_key)==object_id)
 
+    # 读取工作台对应的协调操作回执。供 get_page 调用。
     def coordination_workbench_receipt(self, operation, request_id, actor):
         self.allow(actor,'coordination_manage')
         if not 0<len(request_id)<=160:
@@ -91,6 +97,7 @@ class CoordinationStoreMixin:
             return dict(recorded=type(result.get('paused')) is bool and result['paused']==payload.get('paused'))
         return dict(recorded='previous_version' in result and result.get('version')==payload.get('policy_version'))
 
+    # 读取当前操作者有权查看的案件状态。供 get_page、do_POST 调用。
     def coordination_case_state(self, case_id, actor):
         account = self.account(actor)
         family = account and account['role']=='FAMILY'
@@ -148,6 +155,7 @@ class CoordinationStoreMixin:
                 result['staff_summary'] = case.get('handoff_summary') or self._staff_case_summary(db, case)
             return result
 
+    # 生成站点人员使用的案件摘要。供 coordination_case_state、_save_coordination_case 调用。
     def _staff_case_summary(self, db, case):
         simulations = []
         for simulation_id in case['attempted_simulation_ids']:
@@ -190,10 +198,12 @@ class CoordinationStoreMixin:
                     simulations=simulations, awaiting=awaiting, change=change, trigger_reply=trigger_reply,
                     delivery_failures=delivery_failures, captured_at=self.now())
 
+    # 裁剪护工可查看的案件信息。供 coordination_case_state、coordination_case_list 调用。
     @staticmethod
     def _caregiver_case_view(case):
         return {key:case[key] for key in ('case_id','task_id','request_version','status')}
 
+    # 列出当前账号可见的协调案件。供 get_page 调用。
     def coordination_case_list(self, actor, limit=30, *, status=None, created_from=None, created_to=None, cursor=None):
         account = self.account(actor)
         family = account and account['role']=='FAMILY'
@@ -228,6 +238,7 @@ class CoordinationStoreMixin:
                 visible.append(self._caregiver_case_view(case) if caregiver else case)
             return dict(cases=visible, globally_paused=self._coordination_paused(db))
 
+    # 生成站点工作台的分页案件结果。供 coordination_case_list 调用。
     def _staff_coordination_page(self, db, limit, status, created_from, created_to, cursor):
         if status is not None and status not in CASE_STATUSES:
             raise WorkflowError('INVALID_INPUT', '个案状态无效', 422)
@@ -255,6 +266,7 @@ class CoordinationStoreMixin:
                     next_cursor=rows[limit-1]['rowid'] if len(rows)>limit else None,
                     globally_paused=self._coordination_paused(db))
 
+    # 按编号读取协调案件。供 coordination_case_state、_verify_coordination_lease 调用。
     @staticmethod
     def _coordination_case(db, case_id):
         row = db.execute('SELECT body FROM coordination_cases WHERE id=?', (case_id,)).fetchone()
@@ -262,6 +274,7 @@ class CoordinationStoreMixin:
             raise WorkflowError('NOT_FOUND', '找不到协调个案', 404)
         return json.loads(row['body'])
 
+    # 保存案件状态及版本。供 _fail、_activate 调用。
     def _save_coordination_case(self, db, case, **updates):
         if updates.get('status') == 'HANDED_OFF':
             updates['handoff_summary'] = self._staff_case_summary(db, dict(case, **updates))
@@ -272,6 +285,7 @@ class CoordinationStoreMixin:
                       WHERE id=?""", (case['version'], case['status'], case['owner_mode'], case['ownership_epoch'],
                                       canonical(case), case['case_id']))
 
+    # 将协调事件写入待处理队列。供 _wake_for_request_review、_publish_coordination_question 调用。
     def _queue_coordination_event(self, db, case, event_type, event_id, *, due_at=None, data=None):
         payload = dict(type=event_type, **(data or {}))
         created = db.execute("""INSERT OR IGNORE INTO domain_events VALUES(?,'COORDINATION',?,?,?,?,NULL)""",
@@ -282,6 +296,7 @@ class CoordinationStoreMixin:
                         case['ownership_epoch'], canonical(payload)))
         return event_id
 
+    # 审核结果就绪时唤醒等待中的协调案件。供 review_request_change.operation、withdraw_request_change.operation 调用。
     def _wake_for_request_review(self, db, change):
         rows = db.execute("""SELECT body FROM coordination_cases WHERE submission_id=? AND status='WAITING_STAFF'
                              AND owner_mode='AUTOMATIC' AND json_extract(body,'$.pending_change_id')=?""",
@@ -291,7 +306,9 @@ class CoordinationStoreMixin:
             self._queue_coordination_event(db, case, 'CHANGE_REVIEWED', change['id']+'-'+change['status'],
                                            data={'change_id':change['id']})
 
+    # 为指定需求创建协调案件。供 _consume_coordination_trigger、do_POST 调用。
     def create_coordination_case(self, payload, actor, *, connection=None, handoff_reason=None):
+        # 在数据库事务内为指定需求创建协调案件。供 create_coordination_case 在写事务中执行。
         def operation(db):
             sid = text(payload, 'submission_id', 160)
             expected = payload.get('expected_request_version')
@@ -359,6 +376,7 @@ class CoordinationStoreMixin:
             return operation(connection)
         return self.mutate('coordination_manage', payload, actor, operation)
 
+    # 为排班异常或答复条件登记协调触发事件。供 _run_task_automation、confirm.operation 调用。
     @staticmethod
     def _emit_coordination_trigger(db, submission, event_type, event_id, proposal_id):
         if not submission.get('owner_account_id') and event_type != 'CONDITIONAL_ACCEPTANCE':
@@ -367,9 +385,10 @@ class CoordinationStoreMixin:
         db.execute("""INSERT OR IGNORE INTO domain_events VALUES(?,'INTAKE',?,?,?,?,NULL)""",
                    (event_id, submission['submission_id'], submission['version'], event_type, canonical(payload)))
 
+    # 消费触发事件并推进协调案件。供 run_once 调用。
     def _consume_coordination_trigger(self, *, handoff_reason=None):
         """Classify a recorded business event before creating any model work."""
-        from ..engine import InputError
+        from ..matching.engine import InputError
 
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -386,6 +405,8 @@ class CoordinationStoreMixin:
                     code = event['type']
                 else:
                     proposal_id = json.loads(event['payload'])['proposal_id']
+                    require((record.get('automation') or {}).get('proposal_id') == proposal_id,
+                            '自动排班已重新计算')
                     proposal, calculated = self._coordination_calculation(db,revision,record['entity_id'],proposal_id,self.now())
                     diagnosis = self._formal_diagnosis(proposal,calculated,self.now())
                     preferred = self._coordination_preference(snapshot,entry)
@@ -419,10 +440,12 @@ class CoordinationStoreMixin:
             self.audit(db, COORDINATOR, 'coordination_trigger_checked', dict(event_id=event['id'], code=code))
             return True
 
+    # 查询协调处理是否处于暂停状态。供 coordination_case_state、coordination_case_list 调用。
     @staticmethod
     def _coordination_paused(db):
         return bool(db.execute('SELECT paused FROM coordination_settings WHERE id=1').fetchone()[0])
 
+    # 领取一个待处理协调作业并取得租约。供 run_once 调用。
     def _claim_coordination_job(self):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -453,6 +476,7 @@ class CoordinationStoreMixin:
             job['event'] = json.loads(job.pop('body'))
             return job
 
+    # 核对作业租约是否仍属当前执行者。供 _fail、_invoke 调用。
     def _verify_coordination_lease(self, db, job):
         case = self._coordination_case(db, job['case_id'])
         row = db.execute("SELECT lease_owner,lease_until,status FROM coordination_jobs WHERE id=?", (job['id'],)).fetchone()
@@ -462,12 +486,15 @@ class CoordinationStoreMixin:
             raise WorkflowError('OWNERSHIP_CHANGED', '协调执行已暂停、超时或被接管')
         return case
 
+    # 登记本次作业的最终处理状态。供 run_once、_fail 调用。
     def _settle_coordination_job(self, db, job, status):
         db.execute("UPDATE coordination_jobs SET status=?,lease_owner=NULL,lease_until=NULL WHERE id=? AND lease_owner=?",
                    (status, job['id'], job['lease_owner']))
         db.execute('UPDATE domain_events SET processed_at=? WHERE id=?', (self.now(), job['event_id']))
 
+    # 处理对协调案件的人工控制动作。供 do_POST 调用。
     def coordination_control(self, payload, actor):
+        # 在数据库事务内处理对协调案件的人工控制动作。供 coordination_control 在写事务中执行。
         def operation(db):
             action = payload.get('action')
             require(action in ('PAUSE','HANDOFF','RESUME','CLOSE'), '协调操作无效')
@@ -500,6 +527,7 @@ class CoordinationStoreMixin:
             return case
         return self.mutate('coordination_manage', payload, actor, operation)
 
+    # 取消案件尚未执行的工作。供 _fail、_activate 调用。
     def _cancel_case_work(self, db, case_id, actor):
         db.execute("UPDATE coordination_jobs SET status='CANCELLED' WHERE case_id=? AND status IN ('QUEUED','LEASED')", (case_id,))
         questions = db.execute("SELECT id,body FROM coordination_questions WHERE case_id=? AND status='AVAILABLE'",
@@ -511,7 +539,9 @@ class CoordinationStoreMixin:
             stage = 'EXPIRED' if deadline<=now else 'CANCELLED'
             self._notification_receipt(db, question['id'], 'IN_APP', stage, actor, case_id)
 
+    # 设置协调处理的暂停或恢复状态。供 do_POST 调用。
     def set_coordination_pause(self, payload, actor):
+        # 在数据库事务内设置协调处理的暂停或恢复状态。供 set_coordination_pause 在写事务中执行。
         def operation(db):
             paused = payload.get('paused')
             require(type(paused) is bool, '请选择启用或暂停')

@@ -36,6 +36,7 @@ STATEMENTS = (
 )
 
 
+# 安装协调案件、事件等持久化结构并登记迁移版本。供 WorkflowBase.__init__ 调用。
 def migrate(db, applied_at):
     db.execute('BEGIN IMMEDIATE')
     if db.execute('SELECT 1 FROM schema_migrations WHERE version=?', (VERSION,)).fetchone():

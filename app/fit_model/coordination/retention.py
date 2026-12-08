@@ -10,6 +10,7 @@ import sqlite3
 from .backup import PROJECT
 
 
+# 生成从有效 JSON 列提取时间的查询表达式。在模块初始化时为 inventory 构造盘点用的时间表达式。
 def json_time(column, key):
     return f"CASE WHEN json_valid({column}) THEN json_extract({column}, '$.{key}') END"
 
@@ -59,6 +60,7 @@ OPEN_WORK_LINKS = {
 }
 
 
+# 以只读方式打开待盘点数据库。供 inventory 调用。
 def open_inventory(path):
     path = Path(path).resolve()
     if not path.is_relative_to(PROJECT) or not path.is_file():
@@ -66,6 +68,7 @@ def open_inventory(path):
     return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True))
 
 
+# 按类别统计留存记录及期限影响。供 retention.main 调用。
 def inventory(business, checkpoint=None, *, as_of, policies=None):
     if as_of.utcoffset() is None:
         raise ValueError('核对时点须带时区')
@@ -126,6 +129,7 @@ def inventory(business, checkpoint=None, *, as_of, policies=None):
                 checkpoint_row_counts=checkpoint_rows)
 
 
+# 执行留存盘点并输出预览。由本模块的命令行入口调用。
 def main():
     parser = argparse.ArgumentParser(description='按类别统计留存记录并预览期限影响。')
     parser.add_argument('--db', required=True, type=Path)

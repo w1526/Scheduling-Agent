@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>商量护理服务改约 · 安护排班</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/agent.css"><script src="/static/reschedule.js" defer></script>
+<style>
+.reschedule{max-width:780px;margin:auto;padding:24px 18px 48px;font-size:17px}
+.reschedule h1{font-size:clamp(26px,5vw,34px);margin:0 0 20px}
+.reschedule h2{font-size:21px}.reschedule p{line-height:1.65}
+.conversation{list-style:none;padding:0;margin:0 0 20px;display:grid;gap:12px}
+.conversation li,.opening-message{padding:12px 16px;max-width:90%;border-radius:12px;background:#edf5ef;overflow-wrap:anywhere;white-space:pre-wrap}
+.conversation:empty{margin:0}
+.opening-message{margin:0;white-space:normal}
+.conversation li[data-role=user]{margin-left:auto;background:#e4edf8}
+.conversation strong{display:block;margin-bottom:4px;font-size:14px}
+.options{display:grid;gap:8px;margin:10px 0 20px}
+.option{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 14px;border:1px solid #bbcfc2;border-radius:10px}
+.option p{margin:4px 0 0}
+.option button[aria-pressed="true"]{background:#e4edf8;border-color:#426d90}
+.option strong{display:block}.reschedule button{min-height:44px;font-size:16px}
+.reschedule label{font-size:17px}.reschedule textarea{font-size:17px;min-height:70px}
+.reschedule [role=status]:not(:empty){margin:12px 0;color:#6d440c}
+.confirm-option{margin-top:14px;padding:12px 16px;border-left:4px solid #177747;background:#edf5ef}
+</style>
+</head>
+<body>
+<header class="agent-header"><span class="agent-brand">安护排班</span><nav><a href="/workflow/elder">返回老人服务页面</a></nav></header>
+<main class="reschedule">
+<h1>商量护理服务改约</h1>
+<p id="reschedule-status" role="status" aria-live="polite">正在读取改约建议…</p>
+<section class="panel" id="reschedule-content" hidden>
+<h2>改约助手</h2>
+<p class="opening-message" id="reschedule-opening"></p>
+<div class="options" id="reschedule-options" role="group" aria-label="改约方案"></div>
+<ol class="conversation" id="reschedule-messages" aria-label="改约对话" aria-live="polite"></ol>
+<form id="reschedule-form">
+<label for="reschedule-message">您想问什么，或者更喜欢哪个安排？</label>
+<textarea id="reschedule-message" required maxlength="600" placeholder="例如：我想保留原来的护工，最早几点可以？" aria-describedby="reschedule-privacy"></textarea>
+<p id="reschedule-privacy" class="helper-text">对话会交给模型处理，请勿输入电话、住址等个人资料。</p>
+<button class="primary" type="submit">发送消息</button>
+</form>
+<div class="confirm-option" id="reschedule-confirm" hidden></div>
+<p><button id="reschedule-decline" type="button">这些都不合适，请工作人员跟进</button></p>
+<a id="reschedule-progress" hidden>查看改约进度</a>
+</section>
+</main>
+</body></html>

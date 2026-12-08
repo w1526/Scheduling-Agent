@@ -3,13 +3,15 @@
 from datetime import timedelta
 import json
 
-from ..engine import evaluate, timestamp
-from ..workflow_contracts import WorkflowError
+from ..matching.engine import evaluate, timestamp
+from ..core.workflow_contracts import WorkflowError
+from ..planner.scheduling import LOCAL, interval
 from .diagnostics import diagnose
 from .simulation import PATCH_FIELDS
 
 
 class CoordinationQueryMixin:
+    # 汇总协调所需的任务、人员及案件上下文。供 _decide、_execute_step 调用。
     def coordination_request_context(self, submission_id, expected_request_version, actor, calculation_id=None):
         self.allow(actor, 'coordination_simulate')
         with self.connect() as db:
@@ -55,6 +57,7 @@ class CoordinationQueryMixin:
                         trial_windows=self._coordination_trial_windows(snapshot,entry,now)
                         if 'NO_FEASIBLE_COMBINATION_ON_GRID' in diagnosis['reasons'] else [])
 
+    # 生成供试算的候选服务时间窗。供 coordination_request_context 调用。
     @staticmethod
     def _coordination_trial_windows(snapshot, entry, now):
         task = entry['fit_input']['task']
@@ -62,25 +65,31 @@ class CoordinationQueryMixin:
             return []
         start,end = (timestamp(task['time_window'][key]) for key in ('start','end'))
         duration = timedelta(minutes=task['duration_minutes'])
-        day_start = start.replace(hour=0,minute=0,second=0,microsecond=0)
+        day_start = start.astimezone(LOCAL).replace(hour=0,minute=0,second=0,microsecond=0)
         day_end = day_start+timedelta(days=1)
         earliest = max(day_start,timestamp(now))
         windows = set()
         for worker_id in entry['expected_worker_ids']:
             if task.get('required_worker_id') and worker_id!=task['required_worker_id']:
                 continue
-            for span in snapshot['workers'].get(worker_id,{}).get('availability',[]):
-                left = max(earliest,timestamp(span['start']))
-                right = min(day_end,timestamp(span['end']))
+            worker = snapshot['workers'].get(worker_id)
+            if worker is None:
+                continue
+            spans = worker['availability']
+            for begin, finish in map(interval,spans) if spans else [(day_start, day_end)]:
+                left = max(earliest,begin)
+                right = min(day_end,finish)
                 before = min(start,right)
                 after = max(end,left)
                 if left+duration<=before:
                     windows.add((left,before))
                 if after+duration<=right:
                     windows.add((after,right))
+        # 为 sorted 计算候选时窗与原时窗端点的距离，并用时间对打破平局。
         ordered = sorted(windows,key=lambda pair:(min(abs(pair[0]-end),abs(pair[1]-start)),pair))
         return [dict(start=left.isoformat(),end=right.isoformat()) for left,right in ordered[:3]]
 
+    # 整理需求中的护工偏好条件。供 coordination_request_context、_consume_coordination_trigger 调用。
     @staticmethod
     def _coordination_preference(snapshot, entry):
         task = entry['fit_input']['task']
@@ -92,11 +101,12 @@ class CoordinationQueryMixin:
             return None
         start,end = (timestamp(task['time_window'][key]) for key in ('start','end'))
         duration = timedelta(minutes=task['duration_minutes'])
-        day_end = start.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
+        day_start = start.astimezone(LOCAL).replace(hour=0,minute=0,second=0,microsecond=0)
+        day_end = day_start+timedelta(days=1)
         fits = False
         later = []
-        for span in worker.get('availability',[]):
-            left,right = timestamp(span['start']),timestamp(span['end'])
+        spans = worker['availability']
+        for left,right in map(interval,spans) if spans else [(start, max(end,day_end))]:
             fits |= max(start,left)+duration<=min(end,right)
             new_start,new_end = max(end,left),min(day_end,right)
             if new_start+duration<=new_end:
@@ -105,6 +115,7 @@ class CoordinationQueryMixin:
         return dict(worker_id=worker_id,fits_original_window=fits,ref='AVAILABILITY:'+worker_id+':'+str(worker['version']),
                     alternate_window=dict(start=next_window[0].isoformat(),end=next_window[1].isoformat()) if next_window else None)
 
+    # 获取协调所依据的计算信息。供 coordination_request_context、_consume_coordination_trigger 调用。
     @staticmethod
     def _coordination_calculation(db, revision, task_id, calculation_id, now):
         if calculation_id is not None and not isinstance(calculation_id, str):
@@ -124,6 +135,7 @@ class CoordinationQueryMixin:
             raise WorkflowError('CALCULATION_UNAVAILABLE', '排班计算不属于当前需求或快照已更新', 404)
         return None, None
 
+    # 基于正式计算结果诊断待协调原因。供 coordination_request_context、_consume_coordination_trigger 调用。
     @staticmethod
     def _formal_diagnosis(proposal, entry, now):
         result = dict(code='DATA_REQUIRED', scope='FORMAL_SITE_PLAN', as_of=now, calculation_id=None,

@@ -214,10 +214,12 @@ VARIANTS = {
 }
 
 
+# 提取 XML 标签的本地名称。供 read_result 调用。
 def local_tag(element):
     return element.tag.rsplit("}", 1)[-1]
 
 
+# 把统计字段转换为非负有限数值。供 read_result 调用。
 def number(value):
     try:
         result = float(value)
@@ -226,6 +228,7 @@ def number(value):
         return 0.0
 
 
+# 将测试名与参数变体整理成展示标题。供 read_result 调用。
 def describe(name):
     base, _, variant = name.partition("[")
     variant = variant.removesuffix("]")
@@ -241,6 +244,7 @@ def describe(name):
     return title, variant
 
 
+# 读取测试结果文件并汇总各用例状态及耗时。供 write_report 调用。
 def read_result(source: Path, exit_code: int | None = None):
     raw = source.read_bytes()
     root = ET.fromstring(raw)
@@ -327,10 +331,12 @@ filter();
 """
 
 
+# 生成报告中指向相关文件的相对链接。供 render 调用。
 def relative_link(destination: Path, output: Path):
     return quote(os.path.relpath(destination.resolve(), output.parent.resolve()).replace(os.sep, "/"), safe="/.:~-_")
 
 
+# 将测试结果渲染成离线 HTML 页面。供 write_report 调用。
 def render(report, output: Path):
     esc = escape
     source = Path(report["source"])
@@ -391,6 +397,7 @@ def render(report, output: Path):
             sections.append(f'<option value="{key}">{label}</option>')
     sections.append('''</select><button type="button" class="secondary" id="reset">重置</button></div><div class="result-meta"><span class="muted" id="visible-count" aria-live="polite"></span><span><button type="button" class="secondary" id="expand">展开当前项</button> <button type="button" class="secondary" id="collapse">收起</button></span></div><div id="cases">''')
     priority = {'error': 0, 'failed': 1, 'skipped': 2, 'passed': 3}
+    # 为 sorted 提供用例状态优先级，决定报告的展示顺序。
     for c in sorted(report['cases'], key=lambda c: priority[c['state']]):
         opened = ' open' if c['state'] in ('failed', 'error') else ''
         variant = '<span class="variant">' + esc(c['variant']) + '</span>' if c['variant'] else ''
@@ -409,6 +416,7 @@ def render(report, output: Path):
     return ''.join(sections)
 
 
+# 读取测试结果并写出报告及可选最新副本。供 test_report.main 调用。
 def write_report(source: Path, output: Path, latest: Path | None = None, exit_code: int | None = None):
     report = read_result(source, exit_code)
     for path in dict.fromkeys(p for p in (output, latest) if p is not None):
@@ -424,6 +432,7 @@ def write_report(source: Path, output: Path, latest: Path | None = None, exit_co
     return report
 
 
+# 解析报告生成命令的输入与输出参数。由本模块的命令行入口调用。
 def main():
     parser = argparse.ArgumentParser(description="把 pytest 的 XML 结果转换成可离线查看的中文网页")
     parser.add_argument('xml', type=Path)

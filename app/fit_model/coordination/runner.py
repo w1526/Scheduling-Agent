@@ -4,8 +4,8 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
-from ..engine import InputError, canonical, timestamp
-from ..workflow_contracts import COORDINATOR, WorkflowError
+from ..matching.engine import InputError, canonical, timestamp
+from ..core.workflow_contracts import COORDINATOR, WorkflowError
 from .contracts import TOOL_ARGUMENTS, TOOL_STOPS_ACTIVATION, ToolScope, authorize_tool_call, tool_result
 from .conversation import explicitly_declines, reply_deadline
 from .policy import resolve_policy
@@ -14,6 +14,7 @@ from .store import LEASE_SECONDS
 
 
 class CoordinationRunner:
+    # 设置协调执行器、模型和独立检查点位置。创建 CoordinationRunner 实例时调用。
     def __init__(self, workflow, model, checkpoint_path):
         self.workflow = workflow
         self.model = model
@@ -21,6 +22,7 @@ class CoordinationRunner:
         if self.checkpoint_path.resolve() == Path(workflow.path).resolve():
             raise ValueError('coordination checkpoints require a separate database')
 
+    # 根据模型预算或可用性确定转人工理由。供 run_once 调用。
     def budget_handoff_reason(self):
         budget_status = getattr(self.model,'budget_status',None)
         if budget_status is None:
@@ -32,6 +34,7 @@ class CoordinationRunner:
             return 'MODEL_BUDGET_EXHAUSTED'
         return 'MODEL_CIRCUIT_OPEN'
 
+    # 领取并处理一次协调作业。由 run_coordination_jobs 循环调用。
     def run_once(self):
         w = self.workflow
         processed = w._consume_coordination_trigger(handoff_reason=self.budget_handoff_reason())
@@ -57,6 +60,7 @@ class CoordinationRunner:
                     w.audit(db, COORDINATOR, 'coordination_job_retry', dict(case_id=job['case_id'], event_id=job['event_id']))
         return True
 
+    # 在作业失败时核验租约并登记处置结果。供 run_once 调用。
     def _fail(self, job, code):
         w = self.workflow
         with w.connect() as db:
@@ -74,6 +78,7 @@ class CoordinationRunner:
             w._cancel_case_work(db, case['case_id'], COORDINATOR)
             w.audit(db, COORDINATOR, 'coordination_handoff', dict(case_id=case['case_id'], code=code))
 
+    # 构建并运行可暂停恢复的协调状态图。供 run_once 调用。
     def _invoke(self, job):
         from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
         from langgraph.checkpoint.sqlite import SqliteSaver
@@ -86,16 +91,20 @@ class CoordinationRunner:
             ordinal: int
             route: str
 
+        # 激活当前案件并设置起始步骤。在 _invoke 中作为回调使用。
         def load_context(state):
             return dict(ordinal=0, route=self._activate(job))
 
+        # 执行本轮协调决策节点。在 _invoke 中作为回调使用。
         def decide(state):
             self._decide(job, state['ordinal'])
             return {}
 
+        # 执行当前工具步骤并推进序号。在 _invoke 中作为回调使用。
         def execute_tool(state):
             return dict(route=self._execute(job, state['ordinal']), ordinal=state['ordinal']+1)
 
+        # 暂停等待外部答复并在恢复时重新激活案件。在 _invoke 中作为回调使用。
         def wait(state):
             interrupt({'case_id': job['case_id']})
             return dict(ordinal=0, route=self._activate(job))
@@ -109,6 +118,7 @@ class CoordinationRunner:
         graph.add_edge('decide', 'execute_tool')
         routes = {'DECIDE':'decide', 'WAIT':'wait', 'END':END}
         for node in ('load_context','execute_tool','wait'):
+            # 供状态图读取当前步骤给出的下一节点。
             graph.add_conditional_edges(node, lambda state: state['route'], routes)
         thread = f"{job['case_id']}:{job['ownership_epoch']}"
         config = {'configurable': {'thread_id':thread}, 'recursion_limit':40}
@@ -137,6 +147,7 @@ class CoordinationRunner:
             else:
                 application.invoke({'ordinal':0}, config, durability='sync')
 
+    # 载入案件并决定本轮起始路径。供 load_context、wait 调用。
     def _activate(self, job):
         w = self.workflow
         with w.connect() as db:
@@ -190,20 +201,24 @@ class CoordinationRunner:
                                       model_route=getattr(self.model, 'route', 'fake'), pending_question_id=None)
             return 'DECIDE'
 
+    # 生成受案件和需求版本约束的工具作用范围。供 _authorize_turn、_execute_step 调用。
     @staticmethod
     def _scope(case):
         return ToolScope(case['case_id'], case['version'], case['request_version'], case['site_id'],
                          case['submission_id'], frozenset(case['allowed_patch_fields']),
                          case['owner_mode'], case['ownership_epoch'])
 
+    # 为案件事件中的步骤生成稳定标识。供 _previous_tool_turn、_decide 调用。
     @staticmethod
     def _key(job, ordinal):
         return f"{job['case_id']}:{job['event_id']}:{ordinal}"
 
+    # 为同一步骤内的工具调用生成标识。供 _previous_tool_turn、_authorize_turn 调用。
     @staticmethod
     def _tool_key(key, index):
         return f'{key}:tool-{index+1}' if index else key
 
+    # 读取上一步的工具调用记录。供 _decide 调用。
     def _previous_tool_turn(self, db, job, ordinal):
         if not ordinal:
             return None
@@ -224,6 +239,7 @@ class CoordinationRunner:
             turns.append(dict(call=part['provider_call'],receipt=json.loads(result['result'])))
         return turns[0] if len(turns)==1 else turns
 
+    # 决定下一步协调动作并存储决策。供 CoordinationRunner._invoke.decide 调用。
     def _decide(self, job, ordinal):
         w = self.workflow
         key = self._key(job, ordinal)
@@ -289,6 +305,7 @@ class CoordinationRunner:
                                        budget=dict(case_id=case['case_id'],operation_id=key,
                                                    remaining_tools=remaining_tools,
                                                    policy_version=case['policy_version'],prompt_version=case['prompt_version'],
+                                                   # 作为 fence 回调，在数据库操作时重新核验当前作业租约。
                                                    fence=lambda db:w._verify_coordination_lease(db,job)))
         with w.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -307,6 +324,7 @@ class CoordinationRunner:
             w._save_coordination_case(db, case, step_count=step_no,
                                       fact_refs=sorted(set(case['fact_refs']) | set(step['fact_refs'])))
 
+    # 针对通勤失败生成可重试的试算条件。供 _decide 调用。
     def _travel_retry_patch(self, facts, receipts, policy):
         """Try one full system-derived hypothesis after a narrowly scoped travel failure."""
         windows = facts.get('trial_windows', [])
@@ -332,6 +350,7 @@ class CoordinationRunner:
                 return window
         return None
 
+    # 校验本轮工具动作的权限及参数。供 _decide 调用。
     def _authorize_turn(self, case, key, action, remaining_tools):
         batch = isinstance(action,dict) and set(action)=={'tool_calls'}
         actions = action['tool_calls'] if batch else [action]
@@ -354,6 +373,7 @@ class CoordinationRunner:
             parts.append(part)
         return parts
 
+    # 调度当前轮的工具步骤并确定下一节点。供 execute_tool 调用。
     def _execute(self, job, ordinal):
         w = self.workflow
         key = self._key(job, ordinal)
@@ -369,6 +389,7 @@ class CoordinationRunner:
                 return route
         return 'DECIDE'
 
+    # 执行单个获准工具动作并持久化结果。供 _execute 调用。
     def _execute_step(self, job, key, part, step, *, final):
         w = self.workflow
         with w.connect() as db:
@@ -397,6 +418,7 @@ class CoordinationRunner:
                 raise WorkflowError('BUDGET_EXHAUSTED', '达到本轮试算预算', 429)
             trial = w.simulate_request(dict(args, operation_id=key, submission_id=case['submission_id'],
                                        expected_request_version=case['request_version'],budget_seconds=seconds),
+                                       # 作为 fence 回调，在数据库操作时重新核验当前作业租约。
                                        COORDINATOR, fence=lambda db: w._verify_coordination_lease(db,job))
             data = dict(simulation_id=trial['id'], code=trial['code'], options=[
                 {k:a[k] for k in ('start','end')} for a in trial['assignments']], reserved=False)
@@ -451,6 +473,7 @@ class CoordinationRunner:
                            (canonical(step),case['case_id'],step['step_no']))
         return route
 
+    # 核对工具步骤所依据的站点版本。供 _execute_step 调用。
     def _verify_step_revision(self, db, step):
         if 'observed_revision' in step and self.workflow.state(db)[0]!=step['observed_revision']:
             raise WorkflowError('VERSION_CONFLICT', '工具执行前站点资料已更新')

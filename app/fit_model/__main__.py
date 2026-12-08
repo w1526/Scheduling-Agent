@@ -1,7 +1,7 @@
 import argparse
 import json
 from pathlib import Path
-from .engine import evaluate
+from .matching.engine import evaluate
 
 parser = argparse.ArgumentParser(description="Evaluate a confirmed task snapshot (01–03)")
 parser.add_argument("input")

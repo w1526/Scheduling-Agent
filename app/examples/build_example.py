@@ -3,16 +3,19 @@ import json
 from pathlib import Path
 
 
+# 构造带来源和有效期的示例证据。供 build_example.scoped、example 调用。
 def evidence(ref, **extra):
     return dict(evidence_ref=ref, status="VERIFIED", version=1,
                 occurred_at="2026-10-01T09:00:00+08:00", recorded_at="2026-10-01T10:00:00+08:00",
                 valid_from="2026-10-01T00:00:00+08:00", valid_until="2027-01-01T00:00:00+08:00", **extra)
 
 
+# 给示例证据绑定任务与角色。供 example 调用。
 def scoped(ref, **extra):
     return evidence(ref, task_id="T1", plan_version=3, role_id="care", **extra)
 
 
+# 构造匹配计算的样例输入。供 site_example 调用。
 def example():
     role = dict(role_id="care", count=1, requirements_confirmed=True, capabilities=["LIFE_CARE"],
                 professional_requirements=[], allow_supervised=True,

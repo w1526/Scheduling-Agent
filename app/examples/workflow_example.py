@@ -6,11 +6,13 @@ from datetime import datetime, timedelta, timezone
 from .build_example import example
 
 
+# 构造包含人员和任务的站点示例快照。供 live_example 调用。
 def site_example():
     first=example()
     first['task']['time_window']={'start':'2026-10-24T09:00:00+08:00','end':'2026-10-24T10:00:00+08:00'}
     first['task']['location']='HOME_1'
     second=deepcopy(first)
+    # 递归替换示例中关联的标识。供 site_example 调用。
     def rebind(obj):
         if isinstance(obj,dict):
             if obj.get('task_id')=='T1':obj['task_id']='T2'
@@ -31,11 +33,13 @@ def site_example():
         tasks=entries,workers=workers,travel={a:{b:0 if a==b else 20 for b in locations} for a in locations})
 
 
+# 按给定时刻平移样例日期以便演示排班。供 get_page 调用。
 def live_example(now):
     """Move only synthetic demo dates so the workbench always plans tomorrow."""
     now=datetime.fromisoformat(now) if isinstance(now,str) else now
     local=timezone(timedelta(hours=8))
     shift=timedelta(days=(now.astimezone(local).date()-datetime(2026,10,23).date()).days)
+    # 递归平移嵌套记录中的时间。供 live_example 调用。
     def move(value):
         if isinstance(value,dict):return {k:move(v) for k,v in value.items()}
         if isinstance(value,list):return [move(v) for v in value]

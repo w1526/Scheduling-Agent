@@ -28,6 +28,7 @@ STATEMENTS = (
 )
 
 
+# 建立业务升级所需的隐私、排班提交、反馈等数据表。供 WorkflowBase.__init__ 调用。
 def migrate(db, applied_at):
     db.execute('BEGIN IMMEDIATE')
     db.execute('CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY,applied_at TEXT NOT NULL)')

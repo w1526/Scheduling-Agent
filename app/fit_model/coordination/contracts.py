@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..workflow_contracts import WorkflowError
+from ..core.workflow_contracts import WorkflowError
 
 
 TOOL_ARGUMENTS = {
@@ -40,6 +40,7 @@ class ToolCall:
     args: dict
 
 
+# 根据工具权限和案件范围核验调用参数。供 _authorize_turn 调用。
 def authorize_tool_call(name, payload, scope):
     if not isinstance(name, str) or name not in TOOL_ARGUMENTS:
         raise WorkflowError('TOOL_FORBIDDEN', '该工具未向协调 Agent 开放', 403)
@@ -66,6 +67,7 @@ def authorize_tool_call(name, payload, scope):
     return ToolCall(name, operation_id, dict(args))
 
 
+# 封装协调工具的执行结果。供 _execute_step 调用。
 def tool_result(scope, *, code='OK', result=None, fact_refs=(), retryable=False, brief_reason=''):
     return dict(ok=code=='OK', code=code, result=result, fact_refs=list(fact_refs), retryable=retryable,
                 observed_versions=dict(case_version=scope.case_version, request_version=scope.request_version,

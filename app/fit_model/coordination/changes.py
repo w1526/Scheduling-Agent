@@ -5,14 +5,14 @@ from datetime import timedelta
 import json
 from uuid import uuid4
 
-from ..engine import InputError, canonical, feedback_mode, timestamp
-from ..care_skills import item_requirements
-from ..intake import SERVICE_TYPES, evidence, integer, lines, text
-from ..intake_preferences import reviewed_preferences
-from ..languages import split_requirements
-from ..quote_workflow import quote_terms
-from ..scheduling import require
-from ..workflow_contracts import WorkflowError
+from ..matching.engine import InputError, canonical, feedback_mode, timestamp
+from ..matching.care_skills import item_requirements, reviewed_service_type, walking_clarifications, walking_languages
+from ..admission.intake import SERVICE_TYPES, evidence, integer, lines, text
+from ..admission.intake_preferences import reviewed_preferences
+from ..matching.languages import split_requirements
+from ..admission.quote_workflow import quote_terms
+from ..planner.scheduling import require
+from ..core.workflow_contracts import WorkflowError
 from .simulation import PATCH_FIELDS, apply_hypothesis
 
 SERVICE_CHANGE_FIELDS = frozenset({'worker_count', 'items', 'location', 'service_type',
@@ -21,6 +21,7 @@ MANUAL_CHANGE_FIELDS = PATCH_FIELDS | SERVICE_CHANGE_FIELDS | {'quote'}
 
 
 class RequestChangesMixin:
+    # 读取变更涉及的申请、版本和快照任务。供 request_change_overview、_open_coordination_question 调用。
     def _change_target(self, db, submission_id, version):
         require(isinstance(submission_id, str) and type(version) is int, '需求编号和版本必填')
         submission = self._simulation_submission(db, submission_id, version)
@@ -30,6 +31,7 @@ class RequestChangesMixin:
         require(entry is not None and not entry.get('closed'), '该需求已收尾')
         return submission, revision, snapshot, entry
 
+    # 验证变更发起人身份及其代理资格。供 _load_change、request_change_state 调用。
     def _check_change_owner(self, db, submission, task, actor, payload=None):
         account = self.account(actor, db=db)
         if account and account['role'] == 'FAMILY':
@@ -59,6 +61,7 @@ class RequestChangesMixin:
         else:
             raise WorkflowError('FORBIDDEN', '请选择本人或有效代理', 403)
 
+    # 读取变更单并核对版本与允许状态。供 _returned_change、submit_request_change.operation 调用。
     def _load_change(self, db, payload, statuses, actor):
         require(type(payload.get('expected_version')) is int, '变更单版本必填')
         row = db.execute("""SELECT c.body, i.body AS submission FROM request_changes c
@@ -72,6 +75,7 @@ class RequestChangesMixin:
             raise WorkflowError('VERSION_CONFLICT', '变更单已更新，请刷新后处理', current_version=change['version'])
         return change
 
+    # 获取有权查看的变更单详情。供 get_page 调用。
     def request_change_state(self, change_id, actor):
         self.allow(actor, 'request_change_submit')
         with self.connect() as db:
@@ -83,6 +87,7 @@ class RequestChangesMixin:
             self._check_change_owner(db, json.loads(row['submission']), {}, actor)
             return json.loads(row['change'])
 
+    # 汇总指定申请的需求变更记录。供 get_page 调用。
     def request_change_overview(self, submission_id, actor):
         self.allow(actor, 'request_change_submit')
         with self.connect() as db:
@@ -104,12 +109,14 @@ class RequestChangesMixin:
                         pending_change_id=pending_id, current_version_lock_paused=pending_id is not None,
                         changes=[json.loads(change['body']) for change in changes])
 
+    # 列出站点待审核的需求变更。供 get_page 调用。
     def request_change_review_queue(self, actor):
         self.allow(actor, 'intake_review')
         with self.connect() as db:
             rows = self._pending_request_change_rows(db, self.now())
             return dict(changes=[dict(row, editable=bool(row['editable'])) for row in rows])
 
+    # 查询尚待处理的变更记录。供 request_change_review_queue、inspect 调用。
     @staticmethod
     def _pending_request_change_rows(db, now):
         return db.execute("""SELECT c.id, c.submission_id, c.task_id,
@@ -125,11 +132,13 @@ class RequestChangesMixin:
               AND json_extract(i.body,'$.version')=json_extract(c.body,'$.base_version')
             ORDER BY julianday(submitted_at),c.rowid""", (now,))
 
+    # 更新变更状态、时间和版本并存储。供 submit_request_change.operation、review_request_change.operation 调用。
     def _save_change(self, db, change, status):
         change.update(status=status, updated_at=self.now(), version=change['version']+1)
         db.execute('UPDATE request_changes SET version=?,status=?,body=? WHERE id=?',
                    (change['version'], status, canonical(change), change['id']))
 
+    # 核实变更内容与引用的试算一致。供 save_request_change.operation、submit_request_change.operation 调用。
     def _validate_change_simulation(self, db, change, revision):
         if not change.get('simulation_id'):
             return
@@ -143,12 +152,14 @@ class RequestChangesMixin:
                 min(timestamp(simulation['expires_at']), timestamp(simulation['assignments'][0]['start'])) <= now):
             raise WorkflowError('STALE_SIMULATION', '试算已过期或资料变化，请重新核对')
 
+    # 读取任务最近一版报价。供 _apply_approved_change、save_request_change.operation 调用。
     @staticmethod
     def _change_quote(db, task_id):
         row = db.execute('SELECT body FROM task_quotes WHERE task_id=? ORDER BY quote_version DESC LIMIT 1',
                          (task_id,)).fetchone()
         return json.loads(row['body']) if row else None
 
+    # 应用服务项目变化并记录前后差异。供 _apply_approved_change、save_request_change.operation 调用。
     def _apply_service_change(self, task, patch, until, reference):
         fields = SERVICE_CHANGE_FIELDS & patch.keys()
         if not fields:
@@ -158,6 +169,7 @@ class RequestChangesMixin:
         require(not role_fields or (role and role['role_id'] == 'care'), '多角色需求的角色条件须由工作人员重新受理')
         difference = {}
 
+        # 写入已变化的字段并登记差异。供 _apply_service_change 调用。
         def update(container, key, value, label=None):
             if container.get(key) != value:
                 difference[label or key] = dict(before=container.get(key), after=value)
@@ -167,27 +179,36 @@ class RequestChangesMixin:
             update(task, 'items', lines(patch, 'items'))
             if task.get('skill_matching') and 'items' in difference:
                 require(role and role['role_id'] == 'care', '多角色需求的角色条件须由工作人员重新受理')
-                role['capabilities'] = list(item_requirements(task['items']))
+                update(role, 'capabilities', list(item_requirements(task['items'])))
         if 'location' in fields:
             update(task, 'location', text(patch, 'location', 300))
         if 'worker_count' in fields:
             update(role, 'count', integer(patch, 'worker_count', 1, 5), 'worker_count')
+        service_type = task['service_type']
         if 'service_type' in fields:
             service_type = text(patch, 'service_type', 40)
             require(service_type in SERVICE_TYPES, '服务类型不支持')
-            update(task, 'service_type', service_type)
             if not task.get('skill_matching'):
                 role['capabilities'] = list(dict.fromkeys(
-                    [service_type, *[item for item in role['capabilities'] if item != difference.get('service_type', {}).get('before')]]))
-        if fields & {'professional_requirements', 'language_requirements'}:
+                    [service_type, *[item for item in role['capabilities'] if item != task['service_type']]]))
+        if task.get('skill_matching') and fields & {'items', 'service_type'}:
+            questions = walking_clarifications(task['items'], service_type)
+            require(not questions, ' '.join(questions))
+            service_type = reviewed_service_type(task['items'], service_type)
+        update(task, 'service_type', service_type)
+        item_languages = walking_languages(task['items']) if role and task.get('skill_matching') else []
+        if fields & {'professional_requirements', 'language_requirements'} or (item_languages and 'items' in fields):
+            languages = lines(patch, 'language_requirements', True) if 'language_requirements' in fields else role['language_requirements']
             professional, language = split_requirements(
                 lines(patch, 'professional_requirements', True) if 'professional_requirements' in fields else role['professional_requirements'],
-                lines(patch, 'language_requirements', True) if 'language_requirements' in fields else role['language_requirements'])
+                languages + item_languages)
             update(role, 'professional_requirements', professional)
             update(role, 'language_requirements', language)
         if 'verified_preferences' in fields:
+            # 把条件选项转换为可比较的排序结果。供 _apply_service_change 比较修改前后的偏好条件。
             def choices(records):
                 return sorted((dict(dimension_id=item['dimension_id'], target=target, kind=item['kind'])
+                               # 为 sorted 提供维度编号，便于比较变更前后的选项。
                                for item in records for target in item['targets']), key=lambda item: item['dimension_id'])
 
             old = choices(role.get('preferences', []) + role.get('hard_preferences', []))
@@ -198,6 +219,7 @@ class RequestChangesMixin:
                 role.update(preferences=soft, hard_preferences=hard, preference_collection_status='COLLECTED' if new else 'NOT_COLLECTED')
         return difference
 
+    # 按变更后的指定或偏好设置护工条件。供 _apply_approved_change、save_request_change.operation 调用。
     @staticmethod
     def _set_change_worker(entry, patch, *, limited):
         task = entry['fit_input']['task']
@@ -218,14 +240,16 @@ class RequestChangesMixin:
             task.pop('preferred_worker_id', None)
             task.pop('preferred_worker_source', None)
 
-    def save_request_change(self, payload, actor, *, connection=None):
+    # 保存需求变更草稿。供 _execute_step、do_POST 调用。
+    def save_request_change(self, payload, actor, *, connection=None, verified_conflict_option=False):
+        # 在数据库事务内保存需求变更草稿。供 save_request_change 在写事务中执行。
         def operation(db):
             sid, base_version = payload.get('submission_id'), payload.get('expected_request_version')
             submission, revision, _, entry = self._change_target(db, sid, base_version)
             task = entry['fit_input']['task']
             self._check_change_owner(db, submission, task, actor)
             patch = payload.get('patch')
-            limited = connection is not None or bool(payload.get('simulation_id'))
+            limited = (connection is not None and not verified_conflict_option) or bool(payload.get('simulation_id'))
             returned = None
             if payload.get('replaces_change_id'):
                 require(not limited, '退回变更须由当事人或工作人员补充')
@@ -271,12 +295,15 @@ class RequestChangesMixin:
             return operation(connection)
         return self.mutate('request_change_submit', payload, actor, operation)
 
+    # 确认退回的变更仍对应当前任务。供 save_request_change.operation、submit_request_change.operation 调用。
     def _returned_change(self, db, change_id, version, entry, actor):
         if entry.get('pending_request_change') != change_id:
             raise WorkflowError('VERSION_CONFLICT', '原退回变更已更新，请刷新后核对')
         return self._load_change(db, dict(change_id=change_id, expected_version=version), ('RETURNED',), actor)
 
-    def submit_request_change(self, payload, actor):
+    # 将变更草稿提交审核。在 do_POST 中注册为路由目标。
+    def submit_request_change(self, payload, actor, *, connection=None):
+        # 在数据库事务内将变更草稿提交审核。供 submit_request_change 在写事务中执行。
         def operation(db):
             change = self._load_change(db, payload, ('DRAFT',), actor)
             submission, revision, snapshot, entry = self._change_target(db, change['submission_id'], change['base_version'])
@@ -314,9 +341,13 @@ class RequestChangesMixin:
                     self._save_change(db, sibling, 'SUPERSEDED')
             self._save_change(db, change, 'SUBMITTED')
             return change
+        if connection is not None:
+            return operation(connection)
         return self.mutate('request_change_submit', payload, actor, operation)
 
+    # 登记审核决定并在批准时应用变更。在 do_POST 中注册为路由目标。
     def review_request_change(self, payload, actor):
+        # 在数据库事务内登记审核决定并在批准时应用变更。供 review_request_change 在写事务中执行。
         def operation(db):
             change = self._load_change(db, payload, ('SUBMITTED',), actor)
             submission, revision, snapshot, entry = self._change_target(db, change['submission_id'], change['base_version'])
@@ -344,6 +375,7 @@ class RequestChangesMixin:
             return change
         return self.mutate('intake_review', payload, actor, operation)
 
+    # 保存原版本并将批准内容落实到需求与排班输入。供 review_request_change.operation 调用。
     def _apply_approved_change(self, db, submission, entry, change, actor, payload):
         db.execute('INSERT OR IGNORE INTO request_versions VALUES(?,?,?)',
                    (submission['submission_id'], submission['version'], canonical(dict(submission=submission, entry=entry))))
@@ -394,6 +426,7 @@ class RequestChangesMixin:
         submission['data'].update(start=task['time_window']['start'], end=task['time_window']['end'],
                                   duration_minutes=task['duration_minutes'], location=task['location'],
                                   service_type=task['service_type'], items=task['items'])
+        submission['reviewed_items'] = task['items']
         self._queue_changed_request(db, submission, change)
         submission.update(version=submission_version, updated_at=self.now())
         self._store_intake(db, submission)
@@ -402,7 +435,9 @@ class RequestChangesMixin:
         change.update(new_request_version=submission_version, new_plan_version=plan_version,
                       prior_version_lock_paused=False)
 
+    # 撤回尚可撤销的需求变更。在 do_POST 中注册为路由目标。
     def withdraw_request_change(self, payload, actor):
+        # 在数据库事务内撤回尚可撤销的需求变更。供 withdraw_request_change 在写事务中执行。
         def operation(db):
             change = self._load_change(db, payload, ('DRAFT', 'SUBMITTED', 'RETURNED'), actor)
             submission, _, snapshot, entry = self._change_target(db, change['submission_id'], change['base_version'])
@@ -424,6 +459,7 @@ class RequestChangesMixin:
             return change
         return self.mutate('request_change_submit', payload, actor, operation)
 
+    # 为变更后的需求登记新一轮自动排班。供 _apply_approved_change、withdraw_request_change.operation 调用。
     def _queue_changed_request(self, db, submission, change):
         job = submission.get('automation') or {}
         event_id = self.enqueue(db, 'RESCHEDULE', dict(submission_id=submission['submission_id'], change_id=change['id']))

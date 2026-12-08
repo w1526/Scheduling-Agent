@@ -5,10 +5,10 @@ import json
 import re
 from uuid import uuid4
 
-from ..engine import canonical, timestamp
-from ..intake import text
-from ..scheduling import require
-from ..workflow_contracts import COORDINATOR, WorkflowError
+from ..matching.engine import canonical, timestamp
+from ..admission.intake import text
+from ..planner.scheduling import require
+from ..core.workflow_contracts import COORDINATOR, WorkflowError
 from .simulation import digest
 from .policy import resolve_policy
 
@@ -23,11 +23,13 @@ EXPLICIT_REFUSALS = frozenset({
 KEEP_ORIGINAL_REQUEST = re.compile(r'^(不接受(?:这次)?调整|不要调整)[，,。]\s*请保留(?:我)?原(?:来(?:提交的)?)?(?:要求|需求)$')
 
 
+# 判断答复是否明确拒绝。供 _activate 调用。
 def explicitly_declines(text):
     answer = text.strip(' 。！!\t\n')
     return answer in EXPLICIT_REFUSALS or KEEP_ORIGINAL_REQUEST.fullmatch(answer) is not None
 
 
+# 生成协调选项的指纹以识别重复方案。供 _open_coordination_question、_previous_option_fingerprints 调用。
 def option_fingerprint(simulation):
     assignment = simulation['assignments'][0]
     return digest(dict(revision=simulation['revision'], patch=simulation['patch'],
@@ -37,24 +39,30 @@ def option_fingerprint(simulation):
                            for item in assignment.get('supervision', []))))
 
 
+# 计算可答复的截止时间。供 coordination_case_state、_staff_case_summary 调用。
 def reply_deadline(question):
     # Old messages may predate the option-start cap.
     boundaries = [(timestamp(question['expires_at']), question.get('expiry_reason'))]
     boundaries.extend((timestamp(option['start']), 'OPTION_START') for option in question.get('options', []))
+    # 为 min 提供边界时刻，选择最早的答复期限。
     return min(boundaries, key=lambda boundary: boundary[0])
 
 
+# 计算协调问题的有效期限。供 _open_coordination_question、_clarify_coordination_window 调用。
 def question_deadline(now, task, additional=()):
     return min([(now+QUESTION_WAIT, 'QUESTION_WINDOW'),
                 (timestamp(task['time_window']['start']), 'CURRENT_SERVICE_START'), *additional],
+               # 为 min 提供边界时刻，确定协调问题的截止时间。
                key=lambda boundary: boundary[0])
 
 
 class CoordinationConversationMixin:
+    # 按问题、渠道和阶段登记通知回执并去重。供 _publish_coordination_question、_record_stale_reply 调用。
     def _notification_receipt(self, db, qid, channel, stage, actor, ref):
         db.execute('INSERT OR IGNORE INTO notification_receipts VALUES(?,?,?,?,?,?)',
                    (qid,channel,stage,actor,ref,self.now()))
 
+    # 校验接收人和备选安排并发起协调选择题。供 _execute_step 调用。
     def _open_coordination_question(self, db, case, args):
         require(args['recipient'] in ('REQUESTER','SELECTED_CAREGIVER') and args['question_type'] == 'OPTION_CHOICE',
                 '该提问类型或接收人不在当前个案范围')
@@ -128,6 +136,7 @@ class CoordinationConversationMixin:
             question['original_window'] = task['time_window']
         return self._publish_coordination_question(db,case,question,question_hash)
 
+    # 读取案件先前使用过的选项指纹。供 _open_coordination_question 调用。
     @staticmethod
     def _previous_option_fingerprints(db, question_body):
         # Earlier questions used simulation IDs for deduplication. Recover their
@@ -144,6 +153,7 @@ class CoordinationConversationMixin:
             fingerprints.add(option_fingerprint(trial))
         return fingerprints
 
+    # 发布协调问题并登记关联通知。供 _open_coordination_question、_clarify_coordination_window 调用。
     def _publish_coordination_question(self, db, case, question, question_hash):
         db.execute('INSERT INTO coordination_questions VALUES(?,?,?,?,?,?,?,?)',
                    (question['question_id'], case['case_id'], question['recipient_id'], case['request_version'], question_hash,
@@ -160,6 +170,7 @@ class CoordinationConversationMixin:
                                        due_at=question['expires_at'], data=dict(question_id=question['question_id']))
         return question
 
+    # 围绕服务时间窗创建澄清问题。供 _activate 调用。
     def _clarify_coordination_window(self, db, case, entry, answer):
         row = db.execute('SELECT body FROM coordination_questions WHERE id=?',(answer['question_id'],)).fetchone()
         original = json.loads(row['body'])
@@ -187,7 +198,9 @@ class CoordinationConversationMixin:
         case['handled_answer_id'] = answer['answer_id']
         return self._publish_coordination_question(db,case,question,digest(dict(answer_id=answer['answer_id'])))
 
+    # 读取授权对象可以回答的协调问题。供 do_POST 调用。
     def read_coordination_question(self, payload, actor):
+        # 在数据库事务内读取授权对象可以回答的协调问题。供 read_coordination_question 在写事务中执行。
         def operation(db):
             qid = text(payload,'question_id',160)
             row = db.execute('SELECT * FROM coordination_questions WHERE id=?',(qid,)).fetchone()
@@ -205,13 +218,16 @@ class CoordinationConversationMixin:
             return dict(question_id=qid,read_at=saved['at'])
         return self.mutate('coordination_answer',payload,actor,operation)
 
+    # 验证答复人是否有权代表当前对象。供 _activate、_execute_step 调用。
     def _verify_coordination_respondent(self, db, record, task, answer):
         if answer.get('source')=='STAFF_VERIFIED':
             self._check_change_owner(db,record,task,answer['recorded_by'],answer['attestation'])
         else:
             self._check_change_owner(db,record,task,answer['actor'])
 
+    # 校验并保存用户对协调问题的回复。供 do_POST 调用。
     def answer_coordination_question(self, payload, actor, *, staff_recorded=False):
+        # 在数据库事务内校验并保存用户对协调问题的回复。供 answer_coordination_question 在写事务中执行。
         def operation(db):
             qid = text(payload, 'question_id', 160)
             row = db.execute('SELECT * FROM coordination_questions WHERE id=?', (qid,)).fetchone()
@@ -284,6 +300,7 @@ class CoordinationConversationMixin:
                         question_id=payload.get('question_id'),code=error.code))
             raise
 
+    # 记录过期或失效问题收到的答复。供 answer_coordination_question 调用。
     def _record_stale_reply(self, db, payload, actor, staff_recorded):
         qid, ref = payload.get('question_id'), payload.get('request_id')
         if not isinstance(ref, str) or not 0 < len(ref) <= 160:
@@ -306,6 +323,7 @@ class CoordinationConversationMixin:
             return
         self._notification_receipt(db, qid, 'STAFF_RECORD' if staff_recorded else 'IN_APP', 'STALE', actor, ref)
 
+    # 根据协调回复更新案件及后续处理。供 _activate、_decide 调用。
     @staticmethod
     def _coordination_reply(db, event):
         if event['type']!='QUESTION_ANSWERED':

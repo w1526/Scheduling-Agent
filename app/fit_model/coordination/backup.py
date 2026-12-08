@@ -19,10 +19,12 @@ DATABASE_TABLES = {'business':BUSINESS_TABLES, 'checkpoints':('checkpoints','wri
 DATABASE_MARKERS = {'business':'workflow_state','checkpoints':'checkpoints'}
 
 
+# 列出指定数据库中的表名。供 _database_summary、preview_restore 调用。
 def _table_names(db, schema='main'):
     return {name for name, in db.execute(f"SELECT name FROM {schema}.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
 
 
+# 统计备份或恢复校验所需的数据库摘要。供 backup_coordination、_verify_archive 调用。
 def _database_summary(db, kind):
     if db.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:
         raise ValueError(f'{kind} 数据库未通过完整性校验')
@@ -33,6 +35,7 @@ def _database_summary(db, kind):
                 for table in DATABASE_TABLES[kind] if table in tables})
 
 
+# 检查输出目录是否可用于独立备份或恢复。供 backup_coordination、restore_coordination 调用。
 def isolated_output(path):
     output = Path(path).resolve()
     for directory in (PROJECT / 'audit', PROJECT / 'app' / 'artifacts'):
@@ -42,6 +45,7 @@ def isolated_output(path):
     raise ValueError('输出目录须位于项目 audit 或 app/artifacts 内')
 
 
+# 成套备份业务库和协调检查点并生成清单。供 backup.main 调用。
 def backup_coordination(business, checkpoints, output):
     sources = {'business': Path(business).resolve(), 'checkpoints': Path(checkpoints).resolve()}
     output = isolated_output(output)
@@ -82,6 +86,7 @@ def backup_coordination(business, checkpoints, output):
     return manifest_path
 
 
+# 读取并检查备份批次清单。供 restore_coordination、preview_restore 调用。
 def _read_batch(manifest_path):
     manifest_path = Path(manifest_path).resolve()
     if not manifest_path.is_relative_to(PROJECT) or manifest_path.name != 'manifest.json':
@@ -103,6 +108,7 @@ def _read_batch(manifest_path):
     return manifest,sources
 
 
+# 通过摘要和数据库内容核对备份文件。供 restore_coordination、preview_restore 调用。
 def _verify_archive(path, kind, entry):
     with path.open('rb') as stream:
         if file_digest(stream,'sha256').hexdigest()!=entry.get('sha256'):
@@ -113,6 +119,7 @@ def _verify_archive(path, kind, entry):
         raise ValueError(f'{kind} 备份的记录数量与清单不一致')
 
 
+# 将通过验证的备份恢复到独立目录。供 backup.main 调用。
 def restore_coordination(manifest_path, output):
     output = isolated_output(output)
     if output.exists():
@@ -139,6 +146,7 @@ def restore_coordination(manifest_path, output):
     return output
 
 
+# 比较备份与当前数据以预览恢复影响。供 backup.main 调用。
 def preview_restore(manifest_path,current):
     """Compare a validated backup against a consistent, read-only current business snapshot."""
     manifest,sources = _read_batch(manifest_path)
@@ -185,6 +193,7 @@ def preview_restore(manifest_path,current):
                 current_audit_date_range=audit_range,tables=result)
 
 
+# 解析命令行参数并执行备份、预览或恢复。由本模块的命令行入口调用。
 def main():
     parser = argparse.ArgumentParser(description='停机备份双库，或校验后恢复到新的隔离目录。')
     mode = parser.add_mutually_exclusive_group(required=True)

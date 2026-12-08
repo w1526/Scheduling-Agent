@@ -2,8 +2,8 @@
 
 import re
 
-from ..engine import timestamp
-from ..workflow_contracts import WorkflowError
+from ..matching.engine import timestamp
+from ..core.workflow_contracts import WorkflowError
 from .simulation import PATCH_FIELDS
 
 
@@ -12,10 +12,12 @@ CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}(?::[A-Z0-9_]{1,40}){0,2}')
 SERVICES = frozenset({'LIFE_CARE','COMPANIONSHIP','MOBILITY_ASSISTANCE'})
 
 
+# 检查是否为可对外提供的代码值。供 project 调用。
 def _code(value):
     return value if isinstance(value,str) and CODE.fullmatch(value) else None
 
 
+# 校验可对外提供的时间值。供 _option、project 调用。
 def _time(value):
     if isinstance(value,str) and len(value)<=35:
         return timestamp(value).isoformat()
@@ -23,11 +25,13 @@ def _time(value):
 
 
 class CoordinationPrivacy:
+    # 初始化本次协调使用的双向别名表。创建 CoordinationPrivacy 实例时调用。
     def __init__(self):
         self.refs = {}
         self.aliases = {}
         self.counts = {}
 
+    # 为内部标识分配可复用的别名。供 project 调用。
     def alias(self, kind, value):
         if not isinstance(value,str) or not value:
             return None
@@ -40,9 +44,11 @@ class CoordinationPrivacy:
             self.refs[alias] = value
         return self.aliases[key]
 
+    # 提取可外发的协调选项信息。供 project 调用。
     def _option(self, item):
         return dict(start=_time(item['start']),end=_time(item['end']))
 
+    # 从协调上下文生成最小化外发数据。处理时调用 _time。
     def project(self, context):
         facts = context['facts']
         task = facts['task']
@@ -77,11 +83,13 @@ class CoordinationPrivacy:
                                   option_id=self.alias('SIM',answer.get('option_id')))
         return data
 
+    # 将模型使用的别名还原为内部标识。供 restore_arguments 调用。
     def _resolve(self, kind, value):
         if not isinstance(value,str) or not value.startswith(kind+'_') or value not in self.refs:
             raise WorkflowError('SCOPE_DENIED','模型引用了本次输入之外的事实或对象',403)
         return self.refs[value]
 
+    # 将返回的工具参数转换回本地业务标识。处理时调用 _resolve。
     def restore_arguments(self, name, args):
         restored = dict(args)
         for key, kind in (('calculation_id','CALC'),('simulation_id','SIM'),('answer_id','ANSWER'),('question_id','QUESTION')):

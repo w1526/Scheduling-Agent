@@ -3,6 +3,7 @@
 VERSION = 'p5-policy-releases-1'
 
 
+# 安装协调策略发布记录相关数据库结构。供 WorkflowBase.__init__ 调用。
 def migrate(db, applied_at):
     db.execute('BEGIN IMMEDIATE')
     if db.execute('SELECT 1 FROM schema_migrations WHERE version=?',(VERSION,)).fetchone():

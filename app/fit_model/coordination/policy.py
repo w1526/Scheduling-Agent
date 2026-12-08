@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from ..agent_model import DEEPSEEK_MODEL
-from ..workflow_contracts import WorkflowError
+from ..agent.agent_model import DEEPSEEK_MODEL
+from ..core.workflow_contracts import WorkflowError
 from .privacy import POLICY as DATA_POLICY
 
 
@@ -23,6 +23,7 @@ class CoordinationPolicy:
     simulations_per_activation: int = 3
     seconds_per_simulation: int = 3
 
+    # 返回该协调策略规定的各项预算。供 release_coordination_policy 记录策略限额。
     def budgets(self):
         return dict(decisions_per_activation=self.decisions_per_activation,decisions_per_case=self.decisions_per_case,
                     tools_per_activation=self.tools_per_activation,
@@ -43,6 +44,7 @@ POLICIES = MappingProxyType({
 })
 
 
+# 按版本查找生效的协调策略。供 _open_coordination_question、_activate 调用。
 def resolve_policy(version, prompt_version=None):
     policy = POLICIES.get(version)
     if policy is None or (prompt_version is not None and prompt_version!=policy.prompt_version):

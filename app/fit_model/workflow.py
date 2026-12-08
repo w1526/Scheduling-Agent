@@ -5,39 +5,44 @@ so cross-module operations remain atomic, audited and idempotent.
 """
 from copy import deepcopy
 import json
-from .engine import InputError, admission, canonical, evaluate, timestamp
-from .scheduling import check_snapshot, require
-from .workflow_contracts import WorkflowError, PERMISSIONS
-from .workflow_base import WorkflowBase
-from .task_automation import TaskAutomationMixin
-from .planning import PlanningMixin, confirmation_blockers, effective_worker_replies, shared_worker_replies
-from .service_workflow import ServiceMixin
-from .completion_workflow import CompletionMixin
-from .evidence_workflow import EvidenceMixin
-from .feedback_workflow import FeedbackMixin
-from .calculation_comparison import CalculationComparisonMixin
-from .personnel_workflow import PersonnelMixin
-from .quote_workflow import QuoteMixin, quote_readiness
+from .matching.engine import InputError, admission, canonical, evaluate, timestamp
+from .planner.scheduling import check_snapshot, require
+from .core.workflow_contracts import WorkflowError, PERMISSIONS
+from .core.workflow_base import WorkflowBase
+from .planner.task_automation import TaskAutomationMixin
+from .planner.planning import (PlanningMixin, approved_confirmation_submissions, confirmation_blockers,
+                               effective_worker_replies, family_confirmation_mode, proposal_reply_deadline, shared_worker_replies)
+from .delivery.service_workflow import ServiceMixin
+from .delivery.completion_workflow import CompletionMixin, PENDING_CLOSURES, completion_reply_identity
+from .delivery.evidence_workflow import EvidenceMixin
+from .delivery.feedback_workflow import FeedbackMixin, feedback_block_reason
+from .planner.calculation_comparison import CalculationComparisonMixin
+from .admission.personnel_workflow import PersonnelMixin
+from .admission.quote_workflow import QuoteMixin, quote_readiness
+from .coordination.conflict_review import ConflictReviewMixin
+from .coordination.reschedule_chat import RescheduleChatMixin
 from .coordination.simulation import SimulationMixin
 from .coordination.changes import RequestChangesMixin
 from .coordination.queries import CoordinationQueryMixin
 from .coordination.store import CoordinationStoreMixin
 from .coordination.conversation import CoordinationConversationMixin
-from .notifications import NotificationMixin
-from .intake import IntakeMixin
-from .map_workflow import MapMixin
-from .accounts import AccountMixin
-from .agent_workflow import AgentMixin
+from .core.notifications import NotificationMixin
+from .admission.intake import IntakeMixin
+from .travel.map_workflow import MapMixin
+from .core.accounts import AccountMixin
+from .agent.agent_workflow import AgentMixin
 
 
-class Workflow(TaskAutomationMixin, AgentMixin, AccountMixin, IntakeMixin, MapMixin, PlanningMixin, ServiceMixin, CompletionMixin,
+class Workflow(ConflictReviewMixin, RescheduleChatMixin, TaskAutomationMixin, AgentMixin, AccountMixin, IntakeMixin, MapMixin, PlanningMixin, ServiceMixin, CompletionMixin,
                EvidenceMixin, FeedbackMixin, CalculationComparisonMixin, PersonnelMixin, QuoteMixin, SimulationMixin, RequestChangesMixin,
                CoordinationQueryMixin, CoordinationStoreMixin, CoordinationConversationMixin,
                NotificationMixin, WorkflowBase):
+    # 校验导入的站点快照并持久化初始匹配数据。在 workflow_routes 中注册为路由目标。
     def import_snapshot(self,payload,actor):
         snapshot=deepcopy(payload['snapshot']);check_snapshot(snapshot)
         # Validate all fit envelopes even when a task legitimately needs business confirmation.
         for entry in snapshot['tasks']:evaluate(entry['fit_input'])
+        # 在数据库事务内校验导入的站点快照并持久化初始匹配数据。供 import_snapshot 在写事务中执行。
         def operation(db):
             row=db.execute('SELECT revision,snapshot FROM workflow_state WHERE id=1').fetchone()
             revision=row['revision'] if row else 0
@@ -65,6 +70,7 @@ class Workflow(TaskAutomationMixin, AgentMixin, AccountMixin, IntakeMixin, MapMi
         return self.mutate('snapshot',payload,actor,operation)
 
 
+    # 按角色汇总工作台的任务、人员、排班及服务状态。供 get_page 调用。
     def inspect(self,actor):
         self.allow(actor,'read')
         account=self.account(actor)
@@ -97,12 +103,17 @@ class Workflow(TaskAutomationMixin, AgentMixin, AccountMixin, IntakeMixin, MapMi
                 key = receipt['proposal_id'], receipt.get('proposal_version')
                 latest.setdefault(key,{})[receipt['task_id'],receipt['kind'],receipt['person_id']]=receipt
             pending = {r['task_id'] for r in db.execute("SELECT task_id FROM request_changes WHERE status IN ('SUBMITTED','RETURNED')")}
+            family_accounts = {r['id'] for r in db.execute("SELECT id FROM accounts WHERE role='FAMILY'")}
+            family_confirmation_tasks = [tid for tid, submission in approved_confirmation_submissions(db).items()
+                                         if tid in tasks and submission.get('owner_account_id') in family_accounts
+                                         and family_confirmation_mode(submission,tasks[tid],now)]
             proposals = []
             for saved in db.execute('SELECT * FROM proposals ORDER BY rowid'):
                 result = json.loads(saved['result'])
                 key = saved['id'], result.get('proposal_version')
                 record = dict(proposal_id=saved['id'], status=saved['status'], result=result, auto_commit=commit_jobs.get(key))
-                if row and saved['status']=='PROPOSED' and saved['revision']==row['revision'] and timestamp(result['expires_at'])>now:
+                if row and saved['status']=='PROPOSED' and saved['revision']==row['revision'] and timestamp(proposal_reply_deadline(result))>now:
+                    record['reply_deadline'] = proposal_reply_deadline(result)
                     own = latest.get(key,{})
                     worker_replies = dict(effective_worker_replies(result,shared,own))
                     record['reused_worker_confirmations'] = [c for c in worker_replies.values()
@@ -111,13 +122,21 @@ class Workflow(TaskAutomationMixin, AgentMixin, AccountMixin, IntakeMixin, MapMi
                 elif result.get('reused_worker_confirmation_ids'):
                     record['reused_worker_confirmations'] = [receipts[cid] for cid in result['reused_worker_confirmation_ids']]
                 proposals.append(record)
+            services = self.service_history(db)
+            for service in services:
+                service['feedback_block_reason'] = feedback_block_reason(service['status'], service)
+                if service['status'] == 'COMPLETED' and service.get('closure_status', 'PENDING_CONFIRMATION') in PENDING_CLOSURES:
+                    task = tasks.get(service['task_id'], {})
+                    ref = (task.get('expression') or {}).get('evidence_ref')
+                    service['completion_identity'] = completion_reply_identity(
+                        task, now, service.get('completion_identity_verification'), receipts.get(ref))
             return dict(revision=row['revision'] if row else 0,site_id=json.loads(row['snapshot'])['site_id'] if row else None,
                 automatic_travel=self.automatic_travel,auto_travel_report=json.loads(travel['body']) if travel else None,
-                intake=[self.task_review_summary(json.loads(r['body'])) for r in db.execute('SELECT body FROM intake_submissions ORDER BY rowid')],
+                intake=[self.task_review_summary(json.loads(r['body']),db) for r in db.execute('SELECT body FROM intake_submissions ORDER BY rowid')],
                 snapshot=snapshot,admission_checks=checks,server_time=now_s,
-                confirmations=confirmations,
+                confirmations=confirmations,family_confirmation_tasks=family_confirmation_tasks,
                 assignments=[dict(json.loads(r['body']),status=r['status']) for r in db.execute('SELECT * FROM assignments ORDER BY rowid')],
-                services=self.service_history(db), feedback=self.feedback_workbench(db),
+                services=services, completion_identity_inline=True, merged_service_review=True, feedback=self.feedback_workbench(db),
                 personnel=self.personnel_overview(db, snapshot),
                 bound_worker_ids=[r['worker_id'] for r in db.execute(
                     "SELECT worker_id FROM accounts WHERE role='CAREGIVER' AND worker_id IS NOT NULL"

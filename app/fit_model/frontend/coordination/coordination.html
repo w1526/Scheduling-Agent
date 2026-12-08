@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>需求协调 · 安护排班</title>
+<link rel="stylesheet" href="/static/vendor/tabler.min.css"><link rel="stylesheet" href="/static/agent.css">
+<script src="/static/coordination.js" defer></script>
+<style>
+body.workbench{background:#f4f7f6;color:#203e37;font-family:"Microsoft YaHei",sans-serif}
+.workbench main{max-width:1280px;padding:26px clamp(14px,3vw,46px) 60px}
+.workbench .agent-header{padding:15px max(20px,calc((100vw - 1190px)/2));background:#173f38;color:white}
+.workbench .agent-header a{color:#fff}
+.workbench h1{font-size:clamp(24px,3vw,34px);letter-spacing:-.03em}
+.workbench .panel{box-shadow:none;padding:20px;border-radius:12px}
+.workbench .desk{display:grid;grid-template-columns:minmax(232px, .36fr) minmax(0,1fr);gap:18px;align-items:start}
+.workbench .inbox{border-top:4px solid #347a68}
+.workbench .session-list{max-height:none;overflow:visible;margin-top:14px}
+.workbench .session-list button{padding:12px;font-size:15px}
+.workbench .session-list button[aria-current=true]{border-color:#33806b;background:#edf6f1}
+.workbench .session-list small{display:block;margin-top:4px}
+.workbench .case-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.workbench .case-head strong{background:#e1f0ea;color:#18543e;padding:4px 10px;border-radius:6px}
+.workbench .case-head span,.workbench small{color:#4e665f}
+.workbench #coord-content h3{font-size:18px;margin:20px 0 8px}
+.workbench #coord-content h4{font-size:15px;margin:0 0 8px;color:#28483f}
+.workbench .plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px}
+.workbench .plan{background:#f2f6f4;border-radius:9px;padding:14px}
+.workbench .plan.alternative{background:#fcf5e9}
+.workbench .plan p{margin:5px 0}
+.workbench .trial{margin:12px 0 18px}
+.workbench .trial small{display:block;margin-top:8px}
+.workbench details{border-top:1px solid #dbe6e1;margin:12px 0 0;padding-top:8px}
+.workbench summary{padding:8px 0}
+.workbench .tools{margin-top:14px}
+.workbench .tools>summary{font-size:16px}
+.workbench .panel>summary{padding:0}
+.workbench .panel>summary+*{margin-top:14px}
+.workbench #coord-content>.panel{margin:15px 0}
+.workbench input[type=checkbox]{display:inline-block;width:auto;margin-right:8px}
+.workbench #coord-notice:not(:empty){position:sticky;top:4px;z-index:2;background:#fff4d8;color:#523c0b;padding:12px;border:1px solid #dec997;border-radius:8px}
+.workbench #coord-notice:empty{display:none}
+.workbench main{overflow-wrap:anywhere}
+@media(max-width:760px){.workbench .desk{grid-template-columns:minmax(0,1fr)}.workbench .panel{padding:15px}.workbench main{padding-top:14px}}
+</style>
+</head>
+<body>
+<header class="agent-header"><a class="agent-brand" href="/workflow">安护排班</a>
+<nav aria-label="协调导航"><a id="coord-return" href="/workflow/elder/agent">返回需求助手</a></nav></header>
+<main>
+<div class="agent-intro"><h1 id="coord-title">需求协调</h1></div>
+<p id="coord-notice" role="status" aria-live="polite"></p>
+<div class="desk"><section class="panel inbox" aria-labelledby="coord-list-title">
+<div class="panel-heading"><h2 id="coord-list-title">协调个案</h2><button id="coord-refresh" type="button">刷新协调进度</button></div>
+<details id="filter-tools" hidden><summary>按状态或日期筛选</summary><form id="coord-filters" hidden>
+<label>个案状态<select id="coord-filter-status" name="status"></select></label>
+<label>建案起始日期<input name="created_from" type="date"></label>
+<label>建案结束日期<input name="created_to" type="date"></label>
+<div class="actions"><button type="submit">筛选</button><button type="reset">清除筛选</button>
+<button id="coord-manual-queue" type="button">查看人工待办</button></div>
+</form></details>
+<div id="coord-list" class="session-list"></div>
+<nav id="coord-pagination" class="actions" aria-label="个案分页" hidden>
+<button id="coord-previous" type="button">上一页</button><span id="coord-page-number" aria-live="polite"></span><button id="coord-next" type="button">下一页</button>
+</nav>
+</section>
+<div><p class="panel" id="case-prompt" hidden>从协调个案列表选择一条需求，查看安排和下一步。</p><section id="coord-detail" class="panel" hidden aria-labelledby="coord-detail-title">
+<h2 id="coord-detail-title" tabindex="-1">协调进度</h2>
+<p id="coord-case-notice" role="status" aria-live="polite"></p><div id="coord-content"></div>
+</section>
+</div></div>
+<section id="coord-change-review-queue" class="panel" hidden aria-labelledby="coord-change-review-title">
+<h2 id="coord-change-review-title" tabindex="-1">待重审的需求变更</h2>
+<p id="coord-change-review-count" role="status" aria-live="polite"></p>
+<ul id="coord-change-review-list"></ul>
+</section>
+<details id="coord-admin" class="panel tools" hidden>
+<summary>为其他需求发起协调</summary>
+<p class="helper-text">登记需要协调的事项。保存后会打开该个案，显示后续处理步骤。</p>
+<form id="coord-create">
+<label>已审核需求<select id="coord-target" required></select></label>
+<label>发起原因<select id="coord-trigger"><option value="CONSTRAINT_CONFLICT">服务条件冲突</option><option value="PREFERRED_WORKER_UNAVAILABLE">指定护工不可用</option><option value="CONDITIONAL_ACCEPTANCE">当事人附条件接受</option></select></label>
+<label>协调目标<input id="coord-goal" maxlength="500" placeholder="例如：确认护工能否改在上午上门" required></label>
+<div class="actions"><button type="submit" class="primary">保存并开始协调</button>
+<button id="coord-open-change" type="button">办理需求变更</button>
+</div>
+</form></details>
+<section id="coord-changes" class="panel" hidden aria-labelledby="coord-changes-title">
+<h2 id="coord-changes-title" tabindex="-1">需求变更</h2><div id="coord-change-content"></div>
+</section>
+<details id="site-settings" class="panel tools" hidden><summary>站点设置与运行记录</summary><p id="coord-budget" role="status" hidden></p>
+<details id="coord-usage" hidden><summary>今日最近调用</summary><p id="coord-model-change"></p><ul id="coord-calls"></ul></details>
+<button id="coord-global" type="button">暂停自动协调</button><p>此开关影响整个站点的新个案。</p>
+<section id="coord-policy" class="panel" hidden aria-labelledby="coord-policy-title">
+<h2 id="coord-policy-title">协调策略</h2>
+<p id="coord-policy-active"></p>
+<form id="coord-policy-release">
+<label>发布或回退至<select id="coord-policy-version" required></select></label>
+<label>评估证据编号<input id="coord-policy-evidence" maxlength="500" required></label>
+<label>操作原因<input id="coord-policy-reason" maxlength="500" required></label>
+<label><input type="checkbox" id="coord-policy-reviewed" required>我已核对评估证据</label>
+<button type="submit">保存策略切换</button>
+</form>
+<ul id="coord-policy-history"></ul>
+</section>
+</details></main></body></html>

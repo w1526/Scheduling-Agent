@@ -10,11 +10,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 from uuid import uuid4
 
-from ..agent_model import (DEEPSEEK_ENDPOINT, DEEPSEEK_MODEL, NoRedirect, SYSTEM_PROMPT,
+from ..agent.agent_model import (DEEPSEEK_ENDPOINT, DEEPSEEK_MODEL, NoRedirect, SYSTEM_PROMPT,
                            extraction_payload, parse_extraction_response)
-from ..agent_privacy import POLICY_VERSION as INTAKE_DATA_POLICY
-from ..engine import canonical, timestamp
-from ..workflow_contracts import COORDINATOR, WorkflowError
+from ..agent.agent_privacy import POLICY_VERSION as INTAKE_DATA_POLICY
+from ..matching.engine import canonical, timestamp
+from ..core.workflow_contracts import COORDINATOR, WorkflowError
 from .contracts import TOOL_ARGUMENTS, TOOL_STOPS_ACTIVATION
 from .policy import STABLE, resolve_policy
 from .privacy import CoordinationPrivacy
@@ -41,6 +41,7 @@ DESCRIPTIONS = {
 }
 
 
+# 生成指定协调工具的参数约束。供 outbound_tool_schema、_action 调用。
 def tool_schema(name, adjustable):
     string = {'type':'string','maxLength':160}
     strings = {'type':'array','maxItems':12,'items':string}
@@ -59,6 +60,7 @@ def tool_schema(name, adjustable):
         properties={key:properties[key] for key in sorted(required|optional)})))
 
 
+# 按当前上下文生成可发给模型的工具定义。供 DeepSeekCoordinator.decide 调用。
 def outbound_tool_schema(name, context):
     schema = tool_schema(name,context['adjustable'])
     parameters = schema['function']['parameters']
@@ -96,6 +98,7 @@ def outbound_tool_schema(name, context):
     return schema
 
 
+# 递归核对工具参数与约束是否相符。供 _action 调用。
 def _matches(value,schema):
     if 'enum' in schema:
         return value in schema['enum']
@@ -112,6 +115,7 @@ def _matches(value,schema):
             schema['minimum']<=value<=schema['maximum'] and math.isfinite(value))
 
 
+# 解析对象键值并拒绝重复键。在 models._json 中作为回调使用。
 def _unique_object(pairs):
     result = dict(pairs)
     if len(result)!=len(pairs):
@@ -119,10 +123,12 @@ def _unique_object(pairs):
     return result
 
 
+# 解析带重复键检查的 JSON 数据。供 budget_status、_detect_alias_change 调用。
 def _json(raw):
     return json.loads(raw,object_pairs_hook=_unique_object)
 
 
+# 判断外部标识是否可安全保存。供 _settle、_action 调用。
 def _safe_identifier(value):
     return value if isinstance(value,str) and IDENTIFIER.fullmatch(value) else None
 
@@ -132,6 +138,7 @@ class DeepSeekCoordinator:
     capabilities = CAPABILITIES
     available_policy_versions = (STABLE,)
 
+    # 初始化协调模型客户端、限额与网络参数。创建 DeepSeekCoordinator 实例时调用。
     def __init__(self, workflow, config, *, daily_limit, case_limit=18, evaluation_limit=None,
                  opener=None, sleeper=sleep):
         if (not config.public_status()['configured'] or config.provider!='deepseek' or
@@ -150,6 +157,7 @@ class DeepSeekCoordinator:
         self.opener = opener or build_opener(NoRedirect())
         self.sleeper = sleeper
 
+    # 汇总当前协调模型的预算使用情况。处理时调用 timestamp。
     def budget_status(self):
         day = timestamp(self.workflow.now()).astimezone(BUSINESS_TZ).date().isoformat()
         with self.workflow.connect() as db:
@@ -173,11 +181,13 @@ class DeepSeekCoordinator:
             report.update(evaluation_calls=evaluation_calls,evaluation_limit=self.evaluation_limit)
         return report
 
+    # 统计评估用途已发生的模型调用。供 budget_status、_reserve 调用。
     @staticmethod
     def _evaluation_call_count(db):
         return db.execute("""SELECT COUNT(*) FROM model_calls
             WHERE json_extract(body,'$.purpose')='EVALUATE_EXTRACT'""").fetchone()[0]
 
+    # 在外发模型请求之前预留调用额度。供 extract_for_evaluation、DeepSeekCoordinator.decide 调用。
     def _reserve(self, budget, payload, policy, *, purpose='COORDINATE'):
         w = self.workflow
         case_id, operation_id = budget['case_id'],budget['operation_id']
@@ -218,6 +228,7 @@ class DeepSeekCoordinator:
                        (call_id,case_id,operation_id,day,now,canonical(body)))
             return call_id, body
 
+    # 结算调用状态并保存响应元数据。供 extract_for_evaluation、DeepSeekCoordinator.decide 调用。
     def _settle(self, call_id, body, status, envelope=None, provider_call_id=None):
         if envelope is not None:
             usage = envelope.get('usage')
@@ -239,6 +250,7 @@ class DeepSeekCoordinator:
                 self._detect_alias_change(db, call_id, body)
             db.execute('UPDATE model_calls SET status=?,body=? WHERE id=?',(status,canonical(body),call_id))
 
+    # 检查服务方返回的模型别名是否变化。供 _settle 调用。
     def _detect_alias_change(self, db, call_id, body):
         previous_row = db.execute("""SELECT body FROM model_calls WHERE status='OK'
             AND json_extract(body,'$.requested_model')=? AND json_extract(body,'$.purpose')=?
@@ -257,6 +269,7 @@ class DeepSeekCoordinator:
             body['alias_change'] = observation
             self.workflow.audit(db, COORDINATOR, 'model_alias_changed', dict(call_id=call_id, **observation))
 
+    # 按评估预算执行需求提取并留存调用记录。处理时调用 resolve_policy。
     def extract_for_evaluation(self, context, budget, *, prompt=SYSTEM_PROMPT):
         """Use the intake protocol with a shared, bounded synthetic evaluation ledger."""
         policy = replace(resolve_policy(STABLE),version='intake-extraction-1',
@@ -279,6 +292,7 @@ class DeepSeekCoordinator:
         self._settle(call_id,metadata,'OK',envelope)
         return result,metadata
 
+    # 在可用工具和预算内向模型请求下一步协调动作。处理时调用 resolve_policy。
     def decide(self, context, allowed_tools, budget=None):
         policy = resolve_policy(budget.get('policy_version',STABLE),budget.get('prompt_version'))
         if policy.version not in self.available_policy_versions:
@@ -341,6 +355,7 @@ class DeepSeekCoordinator:
             else:
                 self.sleeper(0.5)
 
+    # 校验模型选择的工具并还原本地参数。供 DeepSeekCoordinator.decide 调用。
     @staticmethod
     def _action(tool, schemas, adjustable, privacy):
         identifier = _safe_identifier(tool.get('id'))
@@ -363,6 +378,7 @@ class DeepSeekCoordinator:
         return dict(tool=name,args=restored,provider_call=dict(
             id=identifier,type='function',function=dict(name=name,arguments=canonical(arguments))))
 
+    # 将既往工具动作和结果编成模型消息。供 DeepSeekCoordinator.decide 调用。
     @staticmethod
     def _tool_messages(turns, minimized, privacy):
         messages = [{'role':'assistant','content':None,'tool_calls':[turn['call'] for turn in turns]}]
@@ -386,6 +402,7 @@ class DeepSeekCoordinator:
             messages.append({'role':'tool','tool_call_id':call['id'],'content':canonical(summary)})
         return messages
 
+    # 记录模型请求耗时及调用情况。供 extract_for_evaluation、DeepSeekCoordinator.decide 调用。
     def _timed_request(self, payload, ledger):
         began = perf_counter()
         try:
@@ -393,6 +410,7 @@ class DeepSeekCoordinator:
         finally:
             ledger['model_seconds'] = perf_counter()-began
 
+    # 向协调模型服务发送请求并验证响应。供 _timed_request 调用。
     def _request(self,payload):
         request = Request(DEEPSEEK_ENDPOINT,data=canonical(payload).encode(),
                           headers={'Content-Type':'application/json','Accept':'application/json',

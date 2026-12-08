@@ -8,11 +8,11 @@ import math
 from time import monotonic
 from uuid import uuid4
 
-from ..agent_contracts import field_value
-from ..auto_travel import required_pairs
-from ..engine import LANGUAGE_RULE_VERSION, RULE_VERSION, SCORE_VERSION, canonical, evaluate, timestamp
-from ..scheduling import OBJECTIVE_VERSION, require, solve, validate
-from ..workflow_contracts import WorkflowError
+from ..agent.agent_contracts import field_value
+from ..travel.auto_travel import required_pairs
+from ..matching.engine import LANGUAGE_RULE_VERSION, RULE_VERSION, SCORE_VERSION, canonical, evaluate, timestamp
+from ..planner.scheduling import OBJECTIVE_VERSION, require, solve, validate
+from ..core.workflow_contracts import WorkflowError
 from .diagnostics import diagnose
 
 
@@ -21,10 +21,12 @@ PATCH_FIELDS = frozenset({'start', 'latest_start', 'end', 'duration_minutes', 'w
 FORMAT_VERSION = 'coordination-simulation-7'
 
 
+# 为标准化输入计算摘要。供 apply_hypothesis、simulate_request 调用。
 def digest(value):
     return sha256(canonical(value).encode()).hexdigest()
 
 
+# 在试算输入中应用假设条件。供 simulate_request、_apply_approved_change 调用。
 def apply_hypothesis(entry, patch, now):
     data = entry['fit_input']
     task = data['task']
@@ -51,6 +53,7 @@ def apply_hypothesis(entry, patch, now):
 
 
 class SimulationMixin:
+    # 按操作标识读取试算回执。供 get_page 调用。
     def simulation_receipt(self, operation_id, actor):
         self.allow(actor, 'coordination_simulate')
         with self.connect() as db:
@@ -60,6 +63,7 @@ class SimulationMixin:
                 raise WorkflowError('NOT_FOUND', '找不到试算回执', 404)
             return json.loads(row['body'])
 
+    # 针对指定申请执行假设试算并记录可重用的结果。供 _execute_step 调用。
     def simulate_request(self, payload, actor, *, fence=None):
         self.allow(actor, 'coordination_simulate')
         require(isinstance(payload, dict) and not set(payload)-{
@@ -83,6 +87,7 @@ class SimulationMixin:
         require(isinstance(submission_id, str) and bool(submission_id), '请选择已审核需求')
         operation_hash = digest(payload)
 
+        # 核对操作摘要并读取已完成的同次试算。供 simulate_request 调用。
         def receipt(db):
             saved = db.execute('SELECT operation_hash,body FROM simulations WHERE actor=? AND operation_id=?',
                                (actor, operation_id)).fetchone()
@@ -161,6 +166,7 @@ class SimulationMixin:
                 'id', 'task_id', 'request_version', 'code', 'scope', 'input_hash')})
         return result
 
+    # 读取供试算使用的需求申请。供 simulate_request、coordination_request_context 调用。
     def _simulation_submission(self, db, submission_id, version):
         row = db.execute("SELECT body FROM intake_submissions WHERE id=? AND kind='TASK'", (submission_id,)).fetchone()
         if row is None:
@@ -174,6 +180,7 @@ class SimulationMixin:
             raise WorkflowError('REQUEST_LOCKED', '需求已有正式安排，请转人工复核')
         return record
 
+    # 在试算快照上评估匹配、排班及未排上原因。供 simulate_request 调用。
     @staticmethod
     def _run_simulation(snapshot, locked, now, target_id, scope, backend, budget, nodes, active_overrun):
         result = dict(code='SEARCH_LIMIT', solver_status='UNKNOWN', search_complete=False, assignments=[],
