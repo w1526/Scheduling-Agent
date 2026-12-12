@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>冲突补排与老人改约演示</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light;--ink:#243142;--muted:#576575;--red:#a2192d;--line:#e1d9d8;--paper:#fffdfa}
+*{box-sizing:border-box}
+body{margin:0;background:#f7f4f1;color:var(--ink);font:17px/1.65 "Microsoft YaHei",sans-serif}
+header{border-top:5px solid var(--red);border-bottom:1px solid var(--line);background:var(--paper)}
+.wrap{width:min(1080px,calc(100% - 40px));margin:auto}
+header .wrap{padding:26px 0 25px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,39px);line-height:1.25;color:var(--red)}
+header p{margin-top:10px;color:var(--muted)}
+main{padding:32px 0 42px}
+.scenario{padding:0 0 24px;border-bottom:1px solid var(--line)}
+.scenario strong{color:var(--red)}
+.layout{display:grid;grid-template-columns:245px minmax(0,1fr);gap:30px;margin:28px 0}
+ol{margin:0;padding:0;list-style:none}
+li{padding:12px 14px;border-left:3px solid var(--line);color:var(--muted)}
+li[aria-current=step]{border-color:var(--red);background:#fae7e8;color:#821429;font-weight:bold}
+li[data-done=true]{color:#2f6953}
+.work{padding:24px 26px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+h2{font-size:24px;line-height:1.35;margin-bottom:10px}
+.slot{margin:15px 0 0;padding:10px 14px;background:#eef2f3;font-weight:bold}
+button{background:var(--red);color:white;border:1px solid var(--red);border-radius:5px;padding:10px 16px;font:inherit;font-weight:bold;cursor:pointer}
+button:hover{background:#831223}button:disabled{opacity:.6;cursor:wait}
+button:focus-visible,a:focus-visible{outline:3px solid #116a93;outline-offset:4px}
+#advance,#elder{margin:18px 0 0}
+#elder p{margin-top:12px;font-size:16px;color:var(--muted)}
+#message{min-height:1.65em;margin-top:10px;color:var(--red)}
+#schedule{border-top:1px solid var(--line);padding-top:22px}
+table{width:100%;border-collapse:collapse;background:var(--paper);font-variant-numeric:tabular-nums}
+td,th{padding:8px 13px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-size:15px}a{color:var(--red)}
+.links{display:flex;gap:14px;flex-wrap:wrap;margin-top:24px;font-size:15px}
+@media(max-width:710px){.layout{grid-template-columns:1fr;gap:15px}.work{padding:18px}li{padding:7px 10px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>冲突补排与老人改约演示</h1>
+  <p>合成案例 · 使用本地演示对话，排班、审核和确认都由系统实际执行</p>
+</div></header>
+<main class="wrap">
+  <p class="scenario"><strong>12 月 9 日</strong>，陈阿姨希望李护工在 09:00–10:30 内上门服务 60 分钟。周伯伯也需要李护工。李护工两次上门之间还需要预留路程时间。</p>
+  <div class="layout">
+    <ol aria-label="演示进度">
+      <li>1. 审核冲突排班</li>
+      <li>2. 周伯伯的排班生效</li>
+      <li>3. 陈阿姨选择改约</li>
+      <li>4. 站点审核改约</li>
+      <li>5. 陈阿姨的排班生效</li>
+    </ol>
+    <section class="work" aria-labelledby="title">
+      <h2 id="title">正在载入合成案例</h2>
+      <p id="detail"></p>
+      <p class="slot" id="proposed" hidden></p>
+      <button id="advance" hidden></button>
+      <form id="elder" action="/demo/elder" method="post" target="_blank" hidden>
+        <button type="submit">打开老人端改约页</button>
+        <p>可以直接选方案。也可以先问“我想保留李护工，最早几点？”，再说“那就这个吧”。核对后点“确认这个改约方案”，回到本页继续。</p>
+      </form>
+      <p id="message" role="status"></p>
+    </section>
+  </div>
+  <section id="schedule" aria-labelledby="schedule-title">
+    <h2 id="schedule-title">已生效安排</h2>
+    <p id="empty">暂时没有已生效的安排。</p>
+    <table id="results" hidden><thead><tr><th scope="col">老人</th><th scope="col">上门时段</th><th scope="col">护工</th></tr></thead><tbody></tbody></table>
+  </section>
+  <p class="links"><a href="/workflow/admin/coordination" target="_blank" rel="noopener">查看系统原有的冲突审核页</a></p>
+</main>
+<script>
+'use strict';
+const stages = {
+  'review-first': [0, '审核周伯伯的建议排班', '系统已生成周伯伯的建议排班。审核通过后，系统会等待老人和护工答复。', '通过并送交确认'],
+  'confirm-first': [1, '录入周伯伯与护工的演示答复', '这一步模拟双方同意。系统锁定周伯伯的排班后，会自动补排陈阿姨的需求。', '录入双方同意'],
+  elder: [2, '陈阿姨收到两项改约建议', '陈阿姨可以保留原时段换护工，或保留李护工改时间。去老人端选择并确认一项。'],
+  staff: [2, '陈阿姨希望工作人员跟进', '系统已记录老人拒绝备选方案。工作人员可以打开冲突审核页查看反馈。'],
+  'review-change': [3, '审核陈阿姨提交的改约', '老人已明确确认一项。站点审核通过后，系统按新条件重新排班。', '审核通过并重新排班'],
+  'confirm-final': [4, '录入陈阿姨与护工的演示答复', '新排班已生成。模拟双方确认后，系统复核资源并锁定安排。', '录入双方同意'],
+  done: [5, '两条排班均已生效', '请看下方的正式安排。陈阿姨所选的改约方案已经落实到这次排班。'],
+  waiting: [-1, '系统正在处理排班', '本页会自动更新，请稍候。']
+};
+const byId = id => document.getElementById(id);
+const advance = byId('advance');
+const message = byId('message');
+const time = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const times = a => time.format(new Date(a.start)) + '–' + time.format(new Date(a.end));
+let current, lastIndex = 0, busy = false;
+
+function render(state) {
+  current = state;
+  const [index, title, detail, action] = stages[state.stage];
+  if (index >= 0) lastIndex = index;
+  document.querySelectorAll('ol li').forEach((step, i) => {
+    step.dataset.done = String(i < lastIndex);
+    if (i === lastIndex) step.setAttribute('aria-current', 'step');
+    else step.removeAttribute('aria-current');
+  });
+  byId('title').textContent = title;
+  byId('detail').textContent = detail;
+  const draft = ['review-first', 'confirm-first', 'confirm-final'].includes(state.stage) && state.case?.assignments[0];
+  const proposed = byId('proposed');
+  proposed.hidden = !draft;
+  proposed.textContent = draft ? [draft.elder, times(draft), draft.workers.join('、')].join('　') : '';
+  advance.hidden = !action;
+  advance.textContent = action || '';
+  byId('elder').hidden = state.stage !== 'elder';
+  byId('empty').hidden = !!state.schedule.length;
+  byId('results').hidden = !state.schedule.length;
+  byId('results').tBodies[0].replaceChildren(...state.schedule.map(a => {
+    const tr = document.createElement('tr');
+    for (const value of [a.elder, times(a), a.workers.join('、')]) tr.insertCell().textContent = value;
+    return tr;
+  }));
+}
+
+async function refresh() {
+  if (busy) return;
+  try {
+    const response = await fetch('/demo/state', {cache:'no-store'});
+    if (!response.ok) throw Error('暂时无法读取进度。');
+    const state = await response.json();
+    if (!busy && JSON.stringify(state) !== JSON.stringify(current)) {
+      render(state);
+      message.textContent = '';
+    }
+  } catch (error) {
+    message.textContent = error.message;
+  }
+}
+
+advance.addEventListener('click', async () => {
+  busy = advance.disabled = true;
+  message.textContent = '';
+  try {
+    const response = await fetch('/demo/advance', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(current.stage)
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.user_message || result.detail || '操作暂未完成。');
+    render(result);
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    busy = advance.disabled = false;
+  }
+});
+refresh();
+setInterval(refresh, 1250);
+</script>
+</body>
+</html>

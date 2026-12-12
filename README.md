@@ -79,7 +79,7 @@ flowchart TD
 
 ## 🧪 运行现有测试
 
-在项目根目录运行测试脚本。
+复测前，将本地归档目录 `trash/20261208-test-files/app/tests` 复制回 `app/tests`，再在项目根目录运行测试脚本。
 
 ```powershell
 .\run-tests.ps1 -NoOpen
@@ -87,4 +87,4 @@ flowchart TD
 
 脚本从 `app/tests/` 收集当前 Python 测试。测试环境需要 pytest、OR-Tools、LangGraph 的 SQLite 检查点依赖及 LangSmith。可在 Windows Python 3.12 环境中安装 [锁定依赖](requirements-p0-win-py312.lock)。
 
-执行后，每次结果写入 `audit/test-runs/`，最新中文网页报告写入 `文档/03_测试与验收报告/最新回归测试报告.html`。当前工作区已有测试源码，可直接运行现有测试。脚本的覆盖范围以本次实际收集的测试为准。
+执行后，每次结果写入 `audit/test-runs/`，最新中文网页报告写入 `文档/03_测试与验收报告/最新回归测试报告.html`。脚本的覆盖范围以本次实际收集的测试为准。
